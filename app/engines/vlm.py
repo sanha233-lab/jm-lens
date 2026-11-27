@@ -363,3 +363,24 @@ async def test_vlm_connection(cfg: AppConfig) -> dict[str, Any]:
     except Exception as exc:
         ms = int((time.perf_counter() - t0) * 1000)
         return {"ok": False, "latency_ms": ms, "message": str(exc)[:120]}
+
+
+async def verify_page_pair_with_vlm(composite_bytes: bytes, cfg: AppConfig) -> tuple[bool, float, str]:
+    """Ask VLM to confirm whether left query panel and right comic page come from the same page."""
+    if not cfg.vlm_api_key.strip():
+        return False, 0.0, ""
+    prompt = (
+        "左图是用户待查的漫画截图（可能是裁切分格、AI微调、或不同语种汉化版），"
+        "右图是从候选禁漫本子内页取出的完整页面。"
+        "请判断左右两图是否来自同一页漫画/同一场景（允许气泡翻译文字、画质压缩或局部裁切差异）。"
+        '仅输出严格 JSON：{"same_page": true/false, "confidence": 0-100整数, "reason": "简短中文理由"}'
+    )
+    try:
+        raw_text = await _call_vlm_text(prompt, composite_bytes, cfg)
+        parsed = _parse_vlm_json(raw_text)
+        same = bool(parsed.get("same_page"))
+        conf = float(parsed.get("confidence") or 0.0)
+        reason = str(parsed.get("reason") or "").strip()[:80]
+        return same and conf >= 80.0, min(98.0, conf), reason
+    except Exception:
+        return False, 0.0, ""

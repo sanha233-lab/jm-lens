@@ -246,6 +246,11 @@
                   <span class="step-dot"></span>
                   <span>4. 深度扩搜</span>
                 </div>
+                <span class="step-sep">›</span>
+                <div class="step-item" data-step="verify">
+                  <span class="step-dot"></span>
+                  <span>5. 内页实锤</span>
+                </div>
                 <span id="pipelineStatusText" class="pipeline-status-text"></span>
               </div>
 
@@ -447,6 +452,16 @@
 
         <label class="field-label" style="margin-top:10px;">单引擎超时时间（秒）</label>
         <input id="cfgTimeout" type="number" min="5" max="120" class="text-input" />
+
+        <label class="toggle-row" style="margin-top:10px;">
+          <span>深度模式自动拉取内页实锤比对 (Wave 3)</span>
+          <input id="cfgEnablePageVerify" type="checkbox" />
+        </label>
+
+        <label class="toggle-row">
+          <span>同作多版本智能分组折叠（汉化/生肉/单话）</span>
+          <input id="cfgGroupAltVersions" type="checkbox" />
+        </label>
       </div>
 
       <div class="setting-group">
@@ -469,6 +484,29 @@
   <div id="lightboxModal" class="lightbox hidden">
     <button type="button" id="closeLightboxBtn" class="lightbox-close" title="关闭 (Esc)">✕</button>
     <img id="lightboxImg" src="" alt="预览大图" />
+  </div>
+
+  <!-- Side-by-Side Inner Page Comparison Modal -->
+  <div id="compareModal" class="compare-modal hidden">
+    <div class="compare-dialog">
+      <div class="compare-header">
+        <div>
+          <h3 id="compareTitle">内页实锤对照</h3>
+          <p id="compareSubtitle" class="subview-sub"></p>
+        </div>
+        <button type="button" id="closeCompareBtn" class="icon-btn" title="关闭 (Esc)">✕</button>
+      </div>
+      <div class="compare-grid">
+        <div class="compare-pane">
+          <div class="compare-pane-label">待查原图</div>
+          <img id="compareQueryImg" src="" alt="待查原图" />
+        </div>
+        <div class="compare-pane">
+          <div class="compare-pane-label" id="compareTargetLabel">命中内页</div>
+          <img id="comparePageImg" src="" alt="命中内页" />
+        </div>
+      </div>
+    </div>
   </div>
 
   <!-- Toast Stack -->

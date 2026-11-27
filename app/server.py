@@ -42,8 +42,18 @@ from app.image_utils import (
 )
 from app.jm.client import JmClientWrapper
 from app.jm.clue_extractor import extract_clues_from_engine_results
-from app.jm.matcher import build_jm_web_url, match_clues_to_jm, rank_manual_jm_results
+from app.jm.matcher import (
+    build_jm_web_url,
+    group_candidate_versions,
+    match_clues_to_jm,
+    rank_manual_jm_results,
+)
 from app.jm.metadata_bridge import resolve_cross_site_metadata
+from app.jm.page_verifier import (
+    prepare_query_features,
+    verify_candidates_pages,
+    verify_single_album,
+)
 from app.paths import get_thumbs_dir, get_web_dir
 from app.storage import StorageManager, utc_now_iso
 
@@ -73,6 +83,8 @@ class SearchJob:
     subscribers: list[asyncio.Queue[tuple[str, dict[str, Any]] | None]] = field(default_factory=list)
     done: bool = False
     payload: SearchPayload | None = None
+    query_bytes: bytes = b""
+    ocr_lines: list[str] = field(default_factory=list)
 
     def emit(self, event_name: str, data: dict[str, Any]) -> None:
         item = (event_name, data)
@@ -97,6 +109,13 @@ class SearchJob:
 class JmManualSearchRequest(BaseModel):
     query: str = Field(..., min_length=1, max_length=200)
     page: int = Field(default=1, ge=1, le=20)
+
+
+class JmVerifyAlbumRequest(BaseModel):
+    album_id: str = Field(..., min_length=1, max_length=32)
+    job_id: str = ""
+    thumb_filename: str = ""
+    full_scan: bool = True
 
 
 class FavoriteCreateRequest(BaseModel):
@@ -131,6 +150,10 @@ class ConfigUpdateRequest(BaseModel):
     vlm_api_key: str | None = None
     vlm_model: str | None = None
     browser_executable: str | None = None
+    enable_page_verify: bool | None = None
+    page_verify_top_n: int | None = None
+    page_verify_budget_sec: int | None = None
+    group_alt_versions: bool | None = None
 
 
 def create_app(
@@ -357,9 +380,27 @@ def create_app(
         save_thumbnail(trimmed_img, resolved_thumbs / thumb_filename)
 
         _prune_jobs()
-        job = SearchJob(job_id=job_id)
+        job = SearchJob(job_id=job_id, query_bytes=search_bytes)
         jobs[job_id] = job
         final_label = (source_label or inferred_label or "截图搜索")[:100]
+
+        def _extract_ocr_dialogue_lines(results: list[EngineResult], clues_list: list[ExtractedClue]) -> list[str]:
+            lines: list[str] = []
+            for er in results:
+                if er.engine == "ocr":
+                    for h in er.hits:
+                        raw_t = str((h.extra or {}).get("raw_text") or h.title or "").strip()
+                        if len(raw_t) >= 4 and raw_t not in lines:
+                            lines.append(raw_t)
+            for cl in clues_list:
+                if cl.source_engine == "ocr" and len(cl.query) >= 4 and cl.query not in lines:
+                    lines.append(cl.query)
+            return lines[:10]
+
+        def _apply_grouping(cands: list[JmCandidate]) -> list[JmCandidate]:
+            if not cfg.group_alt_versions or not cands:
+                return cands
+            return group_candidate_versions(cands)
 
         def _extract_vlm_extras(results: list[EngineResult]) -> tuple[bool, list[str]]:
             has_wm = False
@@ -414,6 +455,7 @@ def create_app(
                         )
                     else:
                         job.emit("stage", {"stage": "jm", "message": "未提取到可用标题或画师线索，跳过站内反查"})
+                    jm_candidates = _apply_grouping(jm_candidates)
                     job.emit("jm_done", {"wave": 1, "is_final": True, "candidates": [c.model_dump() for c in jm_candidates]})
                 else:
                     job.emit("stage", {"stage": "upstream", "message": "第 1 波：并发查询视觉引擎、本地 OCR 与 VLM..."})
@@ -444,6 +486,7 @@ def create_app(
                                 job.emit("engine_done", er.model_dump())
 
                     auto_q1, all_clues1 = extract_clues_from_engine_results(merged_results, max_auto_queries=6)
+                    job.ocr_lines = _extract_ocr_dialogue_lines(merged_results, all_clues1)
                     job.emit(
                         "clues_ready",
                         {
@@ -471,26 +514,27 @@ def create_app(
                             expand_authors=True,
                             fallback_tag_queries=vlm_tags1 if effective_mode == "fast" else None,
                         )
+                    display_w1 = _apply_grouping(jm_candidates1)
                     job.emit(
                         "jm_done",
                         {
                             "wave": 1,
                             "is_final": (effective_mode == "fast"),
-                            "candidates": [c.model_dump() for c in jm_candidates1],
+                            "candidates": [c.model_dump() for c in display_w1],
                         },
                     )
 
                     engine_results = merged_results
                     all_clues = all_clues1
                     all_hits = w1_all_hits
-                    jm_candidates = jm_candidates1
+                    jm_candidates = display_w1
 
                     if effective_mode == "deep":
                         job.emit(
                             "stage",
                             {
                                 "stage": "deep",
-                                "message": f"第 1 波已返回 {len(jm_candidates1)} 条，启动第 2 波 Google Lens / 多分格 / VLM 深度冗余扩搜...",
+                                "message": f"第 1 波已返回 {len(display_w1)} 条，启动第 2 波 Google Lens / 多分格 / VLM 深度冗余扩搜...",
                             },
                         )
 
@@ -526,6 +570,7 @@ def create_app(
                                 job.emit("engine_done", er.model_dump())
 
                         auto_q2, all_clues = extract_clues_from_engine_results(engine_results, max_auto_queries=10)
+                        job.ocr_lines = _extract_ocr_dialogue_lines(engine_results, all_clues)
                         job.emit(
                             "clues_ready",
                             {
@@ -541,9 +586,10 @@ def create_app(
                             if t and t not in all_fb_tags:
                                 all_fb_tags.append(t)
 
+                        raw_w2: list[JmCandidate] = list(jm_candidates1)
                         if auto_q2 or all_fb_tags:
                             job.emit("stage", {"stage": "jm", "message": f"第 2 波：使用 {len(auto_q2)} 组综合线索精排重算..."})
-                            jm_candidates = await match_clues_to_jm(
+                            raw_w2 = await match_clues_to_jm(
                                 auto_queries=auto_q2,
                                 all_clues=all_clues,
                                 hits=all_hits,
@@ -554,14 +600,48 @@ def create_app(
                                 expand_authors=True,
                                 fallback_tag_queries=all_fb_tags[:3],
                             )
+                        jm_candidates = _apply_grouping(raw_w2)
+                        will_verify = bool(cfg.enable_page_verify and jm_candidates)
                         job.emit(
                             "jm_done",
                             {
                                 "wave": 2,
-                                "is_final": True,
+                                "is_final": not will_verify,
                                 "candidates": [c.model_dump() for c in jm_candidates],
                             },
                         )
+
+                        if will_verify:
+                            job.emit(
+                                "stage",
+                                {
+                                    "stage": "verify",
+                                    "message": "第 3 波：正在抽检 Top 候选本子内页进行视觉实锤比对...",
+                                },
+                            )
+
+                            async def _on_verify_progress(prog: dict[str, Any]) -> None:
+                                job.emit("verify_progress", prog)
+
+                            verified_cands = await verify_candidates_pages(
+                                candidates=jm_candidates,
+                                query_img=trimmed_img,
+                                query_ocr_lines=job.ocr_lines,
+                                jm_client=jm,
+                                cfg=cfg,
+                                thumbs_dir=resolved_thumbs,
+                                job_id=job_id,
+                                on_progress=_on_verify_progress,
+                            )
+                            jm_candidates = _apply_grouping(verified_cands)
+                            job.emit(
+                                "jm_done",
+                                {
+                                    "wave": 3,
+                                    "is_final": True,
+                                    "candidates": [c.model_dump() for c in jm_candidates],
+                                },
+                            )
 
                 created_at = utc_now_iso()
                 payload = SearchPayload(
@@ -650,6 +730,98 @@ def create_app(
 
         candidates = rank_manual_jm_results(q, raw_items, cfg, favorite_ids=store.favorite_ids())
         return {"query": q, "candidates": [c.model_dump() for c in candidates]}
+
+    @app.post("/api/jm/verify-album")
+    async def verify_jm_album(body: JmVerifyAlbumRequest) -> dict[str, Any]:
+        aid = body.album_id.strip()
+        if not aid.isdigit():
+            raise HTTPException(status_code=400, detail="无效的禁漫车牌号")
+
+        cfg = cfg_mgr.load()
+        q_bytes = b""
+        ocr_lines: list[str] = []
+        job = jobs.get(body.job_id) if body.job_id else None
+        if job and job.query_bytes:
+            q_bytes = job.query_bytes
+            ocr_lines = list(job.ocr_lines)
+        else:
+            thumb_name = body.thumb_filename.strip()
+            if not thumb_name and body.job_id:
+                rec = store.get_history(body.job_id)
+                if rec:
+                    thumb_name = str(rec.get("thumb_path") or "").strip()
+                    payload = rec.get("payload") or {}
+                    ocr_lines = [
+                        str(c.get("query") or "")
+                        for c in payload.get("clues", [])
+                        if c.get("source_engine") == "ocr" and len(str(c.get("query") or "")) >= 4
+                    ]
+            if thumb_name and SAFE_THUMB_RE.match(thumb_name):
+                base_dir = resolved_thumbs.resolve()
+                target = (base_dir / thumb_name).resolve()
+                if target.parent == base_dir and target.is_file():
+                    q_bytes = target.read_bytes()
+
+        if not q_bytes:
+            raise HTTPException(status_code=404, detail="找不到待比对的原搜索截图，请先执行一次搜图")
+
+        query_img = load_image_from_bytes(q_bytes)
+        qfeat = await asyncio.to_thread(prepare_query_features, query_img, ocr_lines)
+        deadline = time.monotonic() + max(45.0, float(cfg.page_verify_budget_sec) * 1.5)
+        info, _ = await verify_single_album(
+            album_id=aid,
+            query_img=query_img,
+            qfeat=qfeat,
+            jm_client=jm,
+            cfg=cfg,
+            thumbs_dir=resolved_thumbs,
+            job_id=body.job_id or "manual",
+            mode="full" if body.full_scan else "auto",
+            deadline=deadline,
+        )
+
+        # Persist manual confirmation back to active job & history record if available
+        if body.job_id:
+            rec = store.get_history(body.job_id)
+            if rec:
+                payload = rec.get("payload") or {}
+                raw_cands = [JmCandidate.model_validate(c) for c in payload.get("jm_candidates", [])]
+                updated = False
+                for c in raw_cands:
+                    if c.album_id == aid:
+                        c.page_match = info
+                        if info.verified:
+                            c.score = max(c.score, 100.0 if info.method == "visual" else 99.5)
+                            reason = f"内页实锤 · 第 {info.page_index} 页"
+                            c.match_reasons = [reason, *[r for r in c.match_reasons if not r.startswith("内页实锤")]]
+                            c.is_fallback = False
+                        updated = True
+                    else:
+                        for alt in c.alt_versions:
+                            if alt.album_id == aid:
+                                alt.page_match = info
+                                if info.verified:
+                                    alt.score = max(alt.score, 100.0 if info.method == "visual" else 99.5)
+                                updated = True
+                if updated:
+                    if cfg.group_alt_versions:
+                        raw_cands = group_candidate_versions(raw_cands)
+                    payload["jm_candidates"] = [c.model_dump() for c in raw_cands]
+                    top_cand = raw_cands[0] if raw_cands else None
+                    store.save_history(
+                        history_id=rec["id"],
+                        thumb_filename=rec["thumb_path"],
+                        source_label=rec["source_label"] or "",
+                        crop_info=rec["crop"],
+                        top_jm_id=top_cand.album_id if top_cand else None,
+                        top_jm_title=top_cand.title if top_cand else None,
+                        jm_count=len(raw_cands),
+                        upstream_count=rec["upstream_count"],
+                        payload=payload,
+                        created_at=rec["created_at"],
+                    )
+
+        return {"album_id": aid, "page_match": info.model_dump()}
 
     @app.get("/api/jm/cover/{album_id}")
     async def get_jm_cover(album_id: str) -> FileResponse:

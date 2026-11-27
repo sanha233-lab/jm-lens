@@ -63,6 +63,35 @@ class ExtractedClue(BaseModel):
     label: str = ""
 
 
+class PageMatchInfo(BaseModel):
+    """Result of inner-page content verification against a JMComic candidate."""
+
+    verified: bool = False
+    method: Literal["visual", "ocr", "vlm", "none"] = "none"
+    chapter_id: str = ""
+    page_index: int = 0
+    total_pages: int = 0
+    scanned_pages: int = 0
+    inliers: int = 0
+    confidence: float = 0.0
+    match_thumb_url: str = ""
+    note: str = ""
+
+
+class AltVersion(BaseModel):
+    """Sibling edition of the same comic work collapsed beneath a primary card."""
+
+    album_id: str
+    title: str
+    author: str = ""
+    page_count: int | None = None
+    score: float = 0.0
+    edition_label: str = ""
+    cover_url: str = ""
+    web_url: str = ""
+    page_match: PageMatchInfo | None = None
+
+
 class JmCandidate(BaseModel):
     """Matched JMComic album candidate with composite relevance score."""
 
@@ -79,6 +108,9 @@ class JmCandidate(BaseModel):
     web_url: str = ""
     is_favorite: bool = False
     is_fallback: bool = False
+    edition_label: str = ""
+    page_match: PageMatchInfo | None = None
+    alt_versions: list[AltVersion] = Field(default_factory=list)
 
 
 class SearchPayload(BaseModel):

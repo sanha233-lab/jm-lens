@@ -9,7 +9,7 @@ from typing import Any
 from rapidfuzz import fuzz
 
 from app.config import AppConfig
-from app.engines.models import ExtractedClue, JmCandidate, UpstreamHit
+from app.engines.models import AltVersion, ExtractedClue, JmCandidate, UpstreamHit
 from app.image_utils import compute_visual_signature, load_image_from_bytes, visual_similarity_detail
 from app.jm.client import JmClientWrapper
 from app.jm.clue_extractor import (
@@ -488,6 +488,10 @@ async def match_clues_to_jm(
             final_score = round(min(52.0, max(36.0, final_score)), 1)
             reasons = ["特征推测", *[r for r in reasons if r != "特征推测"]]
 
+        ed_label, _ = classify_edition_label(
+            str(raw.get("title") or "").strip(),
+            [str(t) for t in (raw.get("tags") or [])],
+        )
         candidates.append(
             JmCandidate(
                 album_id=aid,
@@ -503,6 +507,7 @@ async def match_clues_to_jm(
                 web_url=build_jm_web_url(aid, cfg),
                 is_favorite=(aid in fav_set),
                 is_fallback=is_fb,
+                edition_label=ed_label,
             )
         )
 
@@ -516,6 +521,157 @@ async def match_clues_to_jm(
             candidates = candidates[:max(5, len(strong))]
 
     return candidates[:max_candidates]
+
+
+_EPISODE_EDITION_RE = re.compile(r"(?:第\s*\d+\s*[话話回章]|\bch\.?\s*\d+\b|\bchapter\s*\d+)", re.I)
+
+
+def classify_edition_label(title: str, tags: list[str] | None = None) -> tuple[str, int]:
+    """Classify comic edition (Chinese, Uncensored, Tankobon, Single Chapter, Raw) and preference weight."""
+    combined = to_simplified(f"{title} {' '.join(tags or [])}").casefold()
+    labels: list[str] = []
+    weight = 0
+
+    if any(tok in combined for tok in ("汉化", "翻译", "翻訳", "中文", "中国语", "chinese", "个人汉化", "机翻")):
+        labels.append("中文汉化")
+        weight += 3
+    elif any(tok in combined for tok in ("日文", "生肉", "japanese", "raw")):
+        labels.append("日文原版")
+
+    if any(tok in combined for tok in ("无修", "去码", "uncensored", "decensored")):
+        labels.append("无修正")
+        weight += 1
+
+    if any(tok in combined for tok in ("单行本", "合集", "全集", "总集篇")):
+        labels.append("单行本")
+        weight += 1
+    elif _EPISODE_EDITION_RE.search(combined):
+        labels.append("单话")
+        weight -= 1
+
+    return (" · ".join(labels[:2]), weight)
+
+
+def normalize_work_group_key(title: str, author: str = "") -> str:
+    """Compute canonical simplified work key with doujin/translation brackets stripped."""
+    cleaned = strip_all_brackets_for_compare(title)
+    cleaned = re.sub(r"(?:dl版|无修正|無修正|中国翻訳|中国翻译|ai汉化|完整版|第\d+话)", "", cleaned, flags=re.I)
+    simp = to_simplified(cleaned).casefold()
+    return re.sub(r"[\W_]+", "", simp)
+
+
+def _authors_compatible(a1: str, t1: str, a2: str, t2: str) -> bool:
+    _, p1, _ = strip_doujin_brackets(t1)
+    _, p2, _ = strip_doujin_brackets(t2)
+    n1 = to_simplified(a1 or p1).casefold().strip()
+    n2 = to_simplified(a2 or p2).casefold().strip()
+    if not n1 or not n2 or n1 in {"禁漫娘", "unknown", "无"} or n2 in {"禁漫娘", "unknown", "无"}:
+        return True
+    if n1 == n2 or (min(len(n1), len(n2)) >= 2 and (n1 in n2 or n2 in n1)):
+        return True
+    return fuzz.ratio(n1, n2) >= 82.0
+
+
+def group_candidate_versions(candidates: list[JmCandidate]) -> list[JmCandidate]:
+    """Collapse sibling editions of the same comic under a primary card while prioritizing verified/Chinese editions."""
+    if not candidates:
+        return []
+
+    # Flatten cleanly if called on an already-grouped list
+    flat: list[JmCandidate] = []
+    seen_ids: set[str] = set()
+    for c in candidates:
+        base = c.model_copy(deep=True)
+        alts = list(base.alt_versions)
+        base.alt_versions = []
+        if base.album_id not in seen_ids:
+            seen_ids.add(base.album_id)
+            flat.append(base)
+        for alt in alts:
+            if alt.album_id not in seen_ids:
+                seen_ids.add(alt.album_id)
+                flat.append(
+                    JmCandidate(
+                        album_id=alt.album_id,
+                        title=alt.title,
+                        author=alt.author,
+                        page_count=alt.page_count,
+                        score=alt.score,
+                        edition_label=alt.edition_label,
+                        cover_url=alt.cover_url,
+                        web_url=alt.web_url,
+                        page_match=alt.page_match,
+                    )
+                )
+
+    groups: list[list[JmCandidate]] = []
+    group_keys: list[str] = []
+    for cand in flat:
+        if cand.is_fallback:
+            groups.append([cand])
+            group_keys.append("")
+            continue
+        wkey = normalize_work_group_key(cand.title, cand.author)
+        placed = False
+        if len(wkey) >= 4:
+            for idx, existing_key in enumerate(group_keys):
+                if not existing_key:
+                    continue
+                rep = groups[idx][0]
+                if not _authors_compatible(cand.author, cand.title, rep.author, rep.title):
+                    continue
+                if wkey == existing_key or (min(len(wkey), len(existing_key)) >= 5 and fuzz.ratio(wkey, existing_key) >= 90.0):
+                    groups[idx].append(cand)
+                    placed = True
+                    break
+        if not placed:
+            groups.append([cand])
+            group_keys.append(wkey)
+
+    primaries: list[JmCandidate] = []
+    for members in groups:
+        def _member_sort_key(item: JmCandidate) -> tuple[int, float, int, int, str]:
+            verified = 1 if (item.page_match and item.page_match.verified) else 0
+            _, ed_w = classify_edition_label(item.title, item.tags)
+            score_pref = round(item.score + (ed_w * 1.5 if not verified else ed_w * 0.2), 1)
+            return (-verified, -score_pref, -ed_w, -(item.page_count or 0), item.album_id)
+
+        members_sorted = sorted(members, key=_member_sort_key)
+        winner = members_sorted[0].model_copy(deep=True)
+        if not winner.edition_label:
+            winner.edition_label, _ = classify_edition_label(winner.title, winner.tags)
+
+        alt_list: list[AltVersion] = []
+        for sib in members_sorted[1:]:
+            sib_label = sib.edition_label or classify_edition_label(sib.title, sib.tags)[0]
+            alt_list.append(
+                AltVersion(
+                    album_id=sib.album_id,
+                    title=sib.title,
+                    author=sib.author,
+                    page_count=sib.page_count,
+                    score=sib.score,
+                    edition_label=sib_label,
+                    cover_url=sib.cover_url,
+                    web_url=sib.web_url,
+                    page_match=sib.page_match,
+                )
+            )
+            if winner.is_favorite is False and sib.is_favorite:
+                winner.is_favorite = True
+        winner.alt_versions = alt_list
+        primaries.append(winner)
+
+    primaries.sort(
+        key=lambda c: (
+            not (c.page_match is not None and c.page_match.verified),
+            -c.score,
+            c.is_fallback,
+            -len(c.matched_queries),
+            c.album_id,
+        )
+    )
+    return primaries
 
 
 def rank_manual_jm_results(

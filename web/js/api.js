@@ -71,7 +71,7 @@ const ApiClient = {
         }
       });
     };
-    ["stage", "engine_done", "clues_ready", "jm_done", "complete", "error"].forEach(bind);
+    ["stage", "engine_done", "clues_ready", "jm_done", "verify_progress", "complete", "error"].forEach(bind);
     es.onerror = () => {
       es.close();
       if (handlers.streamError) handlers.streamError();
@@ -84,6 +84,19 @@ const ApiClient = {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ query, page }),
+    });
+  },
+
+  verifyJmAlbum(albumId, jobId = "", thumbFilename = "", fullScan = true) {
+    return this.request("/api/jm/verify-album", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        album_id: String(albumId),
+        job_id: jobId || "",
+        thumb_filename: thumbFilename || "",
+        full_scan: Boolean(fullScan),
+      }),
     });
   },
 

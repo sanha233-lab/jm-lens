@@ -35,6 +35,13 @@ def get_thumbs_dir() -> Path:
     return thumbs_dir
 
 
+def get_models_dir() -> Path:
+    """Return portable directory for optional local inference models."""
+    models_dir = get_data_dir() / "models"
+    models_dir.mkdir(parents=True, exist_ok=True)
+    return models_dir
+
+
 def get_web_dir() -> Path:
     """Return directory containing frontend static assets."""
     return get_bundle_dir() / "web"

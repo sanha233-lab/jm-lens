@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import io
+import math
 import os
 import shutil
 import tempfile
@@ -12,7 +14,8 @@ from pathlib import Path
 from typing import Any
 
 import certifi
-from jmcomic import JmOption
+from jmcomic import JmImageTool, JmOption
+from PIL import Image
 
 from app.config import AppConfig
 from app.paths import get_thumbs_dir
@@ -66,6 +69,29 @@ def _extract_category_name(raw_cat: Any) -> str:
     return str(raw_cat or "").strip()
 
 
+def unscramble_jm_image(img_src: Image.Image, num: int) -> Image.Image:
+    """Decode scrambled JMComic page strips strictly in memory."""
+    src = img_src.convert("RGB")
+    if num <= 0:
+        return src
+    w, h = src.size
+    decoded = Image.new("RGB", (w, h))
+    over = h % num
+    for i in range(num):
+        move = math.floor(h / num)
+        y_src = h - (move * (i + 1)) - over
+        y_dst = move * i
+        if i == 0:
+            move += over
+        else:
+            y_dst += over
+        decoded.paste(
+            src.crop((0, y_src, w, y_src + move)),
+            (0, y_dst, w, y_dst + move),
+        )
+    return decoded
+
+
 class JmClientWrapper:
     """Manages cached jmcomic API clients, searches, album metadata, and cover downloads."""
 
@@ -77,6 +103,7 @@ class JmClientWrapper:
         self._cover_locks: dict[str, asyncio.Lock] = {}
         self._cover_locks_guard = threading.Lock()
         self._cover_sem = asyncio.Semaphore(6)
+        self._page_sem = asyncio.Semaphore(4)
 
     def _get_cover_lock(self, album_id: str) -> asyncio.Lock:
         with self._cover_locks_guard:
@@ -250,3 +277,78 @@ class JmClientWrapper:
                 "domain": "",
                 "message": str(exc)[:180],
             }
+
+    def _get_album_chapters_sync(self, album_id: str, cfg: AppConfig) -> list[dict[str, Any]]:
+        client = self._build_client_sync(cfg)
+        album = client.get_album_detail(str(album_id))
+        if not album:
+            return []
+        ep_list = list(getattr(album, "episode_list", []) or [])
+        total_pc = int(getattr(album, "page_count", 0) or 0) or None
+        if not ep_list:
+            return [
+                {
+                    "photo_id": str(album.album_id),
+                    "sort": "1",
+                    "title": str(album.name or "").strip(),
+                    "page_count": total_pc,
+                }
+            ]
+        chapters: list[dict[str, Any]] = []
+        seen_pids: set[str] = set()
+        for idx, ep in enumerate(ep_list):
+            if isinstance(ep, (list, tuple)) and len(ep) >= 1:
+                pid = str(ep[0]).strip()
+                sort_val = str(ep[1]).strip() if len(ep) > 1 else str(idx + 1)
+                ep_title = str(ep[2]).strip() if len(ep) > 2 else ""
+            else:
+                pid = str(getattr(ep, "photo_id", "") or "").strip()
+                sort_val = str(idx + 1)
+                ep_title = str(getattr(ep, "name", "") or "").strip()
+            if not pid or pid in seen_pids:
+                continue
+            seen_pids.add(pid)
+            chapters.append(
+                {
+                    "photo_id": pid,
+                    "sort": sort_val,
+                    "title": ep_title,
+                    "page_count": total_pc,
+                }
+            )
+        return chapters
+
+    def _get_photo_images_sync(self, photo_id: str, cfg: AppConfig) -> list[Any]:
+        client = self._build_client_sync(cfg)
+        photo = client.get_photo_detail(str(photo_id), fetch_album=False, fetch_scramble_id=True)
+        if not photo:
+            return []
+        if not getattr(photo, "scramble_id", None):
+            photo.scramble_id = "220980"
+        return list(photo)
+
+    def _fetch_page_image_sync(self, image_detail: Any, cfg: AppConfig) -> Image.Image | None:
+        client = self._build_client_sync(cfg)
+        resp = client.get_jm_image(image_detail.download_url)
+        raw_bytes = getattr(resp, "content", b"") or b""
+        if not raw_bytes:
+            return None
+        with Image.open(io.BytesIO(raw_bytes)) as opened:
+            num = JmImageTool.get_num_by_detail(image_detail)
+            return unscramble_jm_image(opened, int(num))
+
+    async def get_album_chapters(self, album_id: str, cfg: AppConfig) -> list[dict[str, Any]]:
+        """Fetch ordered chapter descriptors for a JMComic album."""
+        return await asyncio.to_thread(self._get_album_chapters_sync, album_id, cfg)
+
+    async def get_photo_images(self, photo_id: str, cfg: AppConfig) -> list[Any]:
+        """Fetch JmImageDetail descriptors for a single chapter/photo."""
+        return await asyncio.to_thread(self._get_photo_images_sync, photo_id, cfg)
+
+    async def fetch_page_image(self, image_detail: Any, cfg: AppConfig) -> Image.Image | None:
+        """Download and unscramble one inner comic page strictly in memory."""
+        async with self._page_sem:
+            try:
+                return await asyncio.to_thread(self._fetch_page_image_sync, image_detail, cfg)
+            except Exception:
+                return None

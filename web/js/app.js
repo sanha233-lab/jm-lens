@@ -39,6 +39,9 @@ const state = {
   upstreamFilter: "all",
   favoritesMap: new Map(),
   historyList: [],
+  currentJobId: "",
+  currentThumbUrl: "",
+  verifyingIds: new Set(),
 };
 
 const $ = (id) => document.getElementById(id);
@@ -172,7 +175,7 @@ async function handleAutoTrim() {
 /* ---------------- Search Pipeline & SSE ---------------- */
 
 function setStepperStage(stageName, text = "") {
-  const order = ["upstream", "clues", "jm", "deep"];
+  const order = ["upstream", "clues", "jm", "deep", "verify"];
   const idx = order.indexOf(stageName);
   document.querySelectorAll("#pipelineStepper .step-item").forEach((el) => {
     const step = el.dataset.step;
@@ -284,13 +287,17 @@ function renderJmCandidates(candidates, opts = {}) {
   bindJmCardEvents(grid, state.jmCandidates);
 }
 
-function buildJmCardHtml(c) {
+function buildJmCardHtml(c, isFavView = false) {
   const isFav = state.favoritesMap.has(String(c.album_id)) || Boolean(c.is_favorite);
   const score = Number(c.score || 0);
   const scoreCls = score >= 78 ? "jm-score-high" : score >= 52 ? "jm-score-mid" : "jm-score-low";
   const copyVal = formatJmCopyValue(c.album_id);
   const reasons = (c.match_reasons || []).slice(0, 2);
   const tags = (c.tags || []).slice(0, 4);
+  const pm = c.page_match || null;
+  const isVerified = Boolean(pm && pm.verified);
+  const isVerifying = state.verifyingIds.has(String(c.album_id));
+  const altVersions = Array.isArray(c.alt_versions) ? c.alt_versions : [];
 
   return `
     <article class="jm-card ${c.is_fallback ? "is-fallback" : ""}" data-album-id="${escapeHtml(c.album_id)}">
@@ -298,6 +305,8 @@ function buildJmCardHtml(c) {
         <img src="${escapeHtml(c.cover_url)}" alt="${escapeHtml(c.title)}" loading="lazy"
              onerror="this.style.display='none';" />
         ${score > 0 ? `<span class="jm-score-badge ${scoreCls}">${score.toFixed(0)}% 匹配</span>` : ""}
+        ${isVerified ? `<span class="jm-verified-badge" title="${escapeHtml(pm.note || "")}">✓ 内页实锤 · P${escapeHtml(pm.page_index)}</span>` : ""}
+        ${c.edition_label ? `<span class="jm-edition-badge">${escapeHtml(c.edition_label)}</span>` : ""}
         <button type="button" class="jm-fav-btn ${isFav ? "active" : ""}" data-fav-id="${escapeHtml(c.album_id)}" title="${isFav ? "取消收藏" : "收藏车牌"}">
           <svg viewBox="0 0 24 24" fill="${isFav ? "currentColor" : "none"}" stroke="currentColor" stroke-width="2" class="icon-xs">
             <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/>
@@ -313,6 +322,13 @@ function buildJmCardHtml(c) {
             打开 ↗
           </button>
         </div>
+        ${!isFavView && (state.currentJobId || state.currentThumbUrl) ? `
+          <div class="jm-verify-actions">
+            <button type="button" class="jm-verify-btn" data-verify-id="${escapeHtml(c.album_id)}" ${isVerifying ? "disabled" : ""}>
+              ${isVerifying ? "比对内页中..." : isVerified ? "重新全本核验" : "核验内页"}
+            </button>
+            ${isVerified && pm.match_thumb_url ? `<button type="button" class="jm-compare-btn" data-compare-id="${escapeHtml(c.album_id)}">查看对照</button>` : ""}
+          </div>` : ""}
         <div class="jm-title" title="${escapeHtml(c.title)}">${escapeHtml(c.title)}</div>
         <div class="jm-meta">
           ${c.author ? `<span>画师: ${escapeHtml(c.author)}</span>` : ""}
@@ -324,6 +340,27 @@ function buildJmCardHtml(c) {
           ${reasons.map((r) => `<span class="${r === "特征推测" ? "fallback-tag" : "reason-tag"}">${escapeHtml(r)}</span>`).join("")}
           ${tags.map((t) => `<span class="plain-tag">${escapeHtml(t)}</span>`).join("")}
         </div>
+        ${altVersions.length ? `
+          <div class="jm-alt-wrap">
+            <button type="button" class="jm-alt-toggle" data-alt-toggle="${escapeHtml(c.album_id)}">
+              <span>还有 ${altVersions.length} 个同作版本（汉化/生肉/分册）</span>
+              <span>▾</span>
+            </button>
+            <div class="jm-alt-list hidden" data-alt-list="${escapeHtml(c.album_id)}">
+              ${altVersions.map((alt) => `
+                <div class="jm-alt-row">
+                  <div class="jm-alt-info">
+                    <div class="jm-alt-id">JM ${escapeHtml(alt.album_id)} ${alt.edition_label ? `· ${escapeHtml(alt.edition_label)}` : ""}</div>
+                    <div class="jm-alt-title" title="${escapeHtml(alt.title)}">${escapeHtml(alt.title)}</div>
+                  </div>
+                  <div class="jm-alt-actions">
+                    <button type="button" class="jm-mini-btn" data-copy-id="${escapeHtml(alt.album_id)}">复制</button>
+                    <button type="button" class="jm-mini-btn" data-open-url="${escapeHtml(alt.web_url)}">↗</button>
+                  </div>
+                </div>
+              `).join("")}
+            </div>
+          </div>` : ""}
       </div>
     </article>`;
 }
@@ -385,6 +422,57 @@ function bindJmCardEvents(container, candidatesList) {
         if (svg) svg.setAttribute("fill", nowFav ? "currentColor" : "none");
       } catch (err) {
         showToast(`收藏操作失败: ${err.message}`, "err");
+      }
+    });
+  });
+
+  container.querySelectorAll("[data-alt-toggle]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const aid = btn.dataset.altToggle;
+      const list = container.querySelector(`[data-alt-list="${CSS.escape(aid)}"]`);
+      if (list) list.classList.toggle("hidden");
+    });
+  });
+
+  container.querySelectorAll("[data-compare-id]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const item = byId.get(String(btn.dataset.compareId));
+      if (item) openCompareModal(item);
+    });
+  });
+
+  container.querySelectorAll("[data-verify-id]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const aid = String(btn.dataset.verifyId);
+      if (state.verifyingIds.has(aid)) return;
+      state.verifyingIds.add(aid);
+      renderJmCandidates(state.jmCandidates);
+      try {
+        const thumbName = (state.currentThumbUrl || "").split("/").pop() || "";
+        const res = await ApiClient.verifyJmAlbum(aid, state.currentJobId, thumbName, true);
+        const pm = res.page_match || {};
+        const idx = state.jmCandidates.findIndex((x) => String(x.album_id) === aid);
+        if (idx >= 0) {
+          state.jmCandidates[idx].page_match = pm;
+          if (pm.verified) {
+            state.jmCandidates[idx].score = Math.max(Number(state.jmCandidates[idx].score || 0), 100.0);
+            const reason = `内页实锤 · 第 ${pm.page_index} 页`;
+            const prevReasons = (state.jmCandidates[idx].match_reasons || []).filter((r) => !r.startsWith("内页实锤"));
+            state.jmCandidates[idx].match_reasons = [reason, ...prevReasons];
+            state.jmCandidates[idx].is_fallback = false;
+            const hitItem = state.jmCandidates.splice(idx, 1)[0];
+            state.jmCandidates.unshift(hitItem);
+            showToast(`实锤确认：JM${aid} 第 ${pm.page_index} 页吻合！`, "ok");
+            openCompareModal(hitItem);
+          } else {
+            showToast(`已完成 JM${aid} 扫描 (${pm.scanned_pages || 0}/${pm.total_pages || 0} 页)，未发现高置信匹配`);
+          }
+        }
+      } catch (err) {
+        showToast(`内页核验失败: ${err.message}`, "err");
+      } finally {
+        state.verifyingIds.delete(aid);
+        renderJmCandidates(state.jmCandidates);
       }
     });
   });
@@ -504,6 +592,9 @@ async function runImageSearch() {
   state.engineResults = {};
   state.clues = [];
   state.jmCandidates = [];
+  state.currentJobId = "";
+  state.currentThumbUrl = "";
+  state.verifyingIds.clear();
   $("startSearchBtn").disabled = true;
   $("startSearchLabel").textContent = "正在识图搜索...";
   $("jmResultsGrid").classList.add("hidden");
@@ -524,6 +615,8 @@ async function runImageSearch() {
       sourceLabel: state.sourceLabel,
       searchMode: state.searchMode,
     });
+    state.currentJobId = startRes.job_id || "";
+    state.currentThumbUrl = startRes.thumb_url || "";
 
     state.currentEs = ApiClient.streamSearch(startRes.job_id, {
       stage: (data) => {
@@ -540,6 +633,12 @@ async function runImageSearch() {
       },
       jm_done: (data) => {
         renderJmCandidates(data.candidates || [], { wave: data.wave, is_final: data.is_final });
+      },
+      verify_progress: (prog) => {
+        const msg = prog.status === "verified"
+          ? `内页实锤：JM${prog.album_id} 第 ${prog.page_index} 页`
+          : `第 3 波：核验 JM${prog.album_id} (${prog.scanned || 0}/${prog.total || "?"} 页)...`;
+        $("pipelineStatusText").textContent = msg;
       },
       complete: (payload) => {
         state.searching = false;
@@ -655,6 +754,8 @@ function renderHistoryGrid() {
       try {
         const rec = await ApiClient.getHistoryDetail(card.dataset.historyId);
         const payload = rec.payload || {};
+        state.currentJobId = rec.id || "";
+        state.currentThumbUrl = rec.thumb_path ? `/api/thumb/${encodeURIComponent(rec.thumb_path)}` : "";
         state.engineResults = {};
         for (const r of payload.engine_results || []) {
           state.engineResults[r.engine] = r;
@@ -706,7 +807,7 @@ function renderFavoritesGrid() {
     match_reasons: [],
     is_favorite: true,
   }));
-  grid.innerHTML = pseudoCandidates.map((c) => buildJmCardHtml(c)).join("");
+  grid.innerHTML = pseudoCandidates.map((c) => buildJmCardHtml(c, true)).join("");
   bindJmCardEvents(grid, pseudoCandidates);
 }
 
@@ -759,6 +860,8 @@ function populateSettingsForm(cfg) {
   $("cfgJmWebBase").value = cfg.jm_web_base || "https://18comic.vip";
   $("cfgJmDomains").value = (cfg.jm_domains || []).join("\n");
   $("cfgTimeout").value = cfg.request_timeout || 25;
+  $("cfgEnablePageVerify").checked = cfg.enable_page_verify !== false;
+  $("cfgGroupAltVersions").checked = cfg.group_alt_versions !== false;
 
   const detected = cfg.detected_system_proxy;
   $("detectedProxyHint").textContent = detected
@@ -799,6 +902,8 @@ async function saveSettings() {
       jm_web_base: $("cfgJmWebBase").value.trim(),
       jm_domains: $("cfgJmDomains").value,
       request_timeout: Number($("cfgTimeout").value || 25),
+      enable_page_verify: $("cfgEnablePageVerify").checked,
+      group_alt_versions: $("cfgGroupAltVersions").checked,
       engines: state.activeEngines,
     };
     const updated = await ApiClient.saveConfig(patch);
@@ -875,6 +980,24 @@ function openLightbox(src) {
 function closeLightbox() {
   $("lightboxModal").classList.add("hidden");
   $("lightboxImg").src = "";
+}
+
+function openCompareModal(cand) {
+  const pm = cand?.page_match;
+  if (!pm || !pm.match_thumb_url) return;
+  const methodNames = { visual: "SIFT/ORB 几何实锤", ocr: "画面台词实锤", vlm: "VLM 视觉确认" };
+  $("compareTitle").textContent = `JM${cand.album_id} · ${methodNames[pm.method] || "内页对照"}`;
+  $("compareSubtitle").textContent = `第 ${pm.page_index} / ${pm.total_pages || "?"} 页 · 内点 ${pm.inliers || 0} · 置信度 ${Number(pm.confidence || 0).toFixed(1)}%${pm.note ? ` · ${pm.note}` : ""}`;
+  $("compareTargetLabel").textContent = `JM${cand.album_id} 第 ${pm.page_index} 页`;
+  $("compareQueryImg").src = state.currentThumbUrl || cand.cover_url || "";
+  $("comparePageImg").src = pm.match_thumb_url;
+  $("compareModal").classList.remove("hidden");
+}
+
+function closeCompareModal() {
+  $("compareModal").classList.add("hidden");
+  $("compareQueryImg").src = "";
+  $("comparePageImg").src = "";
 }
 
 /* ---------------- Bootstrap ---------------- */
@@ -966,10 +1089,14 @@ async function initApp() {
   $("saveSettingsBtn").addEventListener("click", saveSettings);
   $("testConnBtn").addEventListener("click", runConnectivityTest);
 
-  // Lightbox
+  // Lightbox & Side-by-Side Compare Modal
   $("closeLightboxBtn").addEventListener("click", closeLightbox);
   $("lightboxModal").addEventListener("click", (e) => {
     if (e.target === $("lightboxModal")) closeLightbox();
+  });
+  $("closeCompareBtn").addEventListener("click", closeCompareModal);
+  $("compareModal").addEventListener("click", (e) => {
+    if (e.target === $("compareModal")) closeCompareModal();
   });
 
   // Global clipboard paste (Ctrl+V)
@@ -1022,6 +1149,7 @@ async function initApp() {
   window.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       closeLightbox();
+      closeCompareModal();
       closeSettings();
     }
     if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && state.selectedFile && !state.searching) {

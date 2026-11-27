@@ -82,6 +82,10 @@ class AppConfig(BaseModel):
     vlm_api_key: str = ""
     vlm_model: str = "gpt-4o-mini"
     browser_executable: str = ""
+    enable_page_verify: bool = True
+    page_verify_top_n: int = Field(default=6, ge=1, le=12)
+    page_verify_budget_sec: int = Field(default=75, ge=15, le=300)
+    group_alt_versions: bool = True
 
     @field_validator("engines", mode="before")
     @classmethod

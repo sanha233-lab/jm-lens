@@ -32,8 +32,10 @@ from app.image_utils import (
 )
 from app.jm.client import JmClientWrapper
 from app.jm.clue_extractor import extract_clues_from_engine_results
-from app.jm.matcher import match_clues_to_jm
+from app.jm.matcher import group_candidate_versions, match_clues_to_jm
 from app.jm.metadata_bridge import resolve_cross_site_metadata
+from app.jm.page_verifier import verify_candidates_pages
+from app.paths import get_thumbs_dir
 
 
 def load_answers_xlsx(xlsx_path: Path) -> dict[str, str]:
@@ -83,6 +85,7 @@ async def eval_one_image(
     cfg: AppConfig,
     jm: JmClientWrapper,
     mode: str,
+    run_verify: bool = False,
 ) -> dict[str, object]:
     t0 = time.perf_counter()
     raw = img_path.read_bytes()
@@ -161,14 +164,38 @@ async def eval_one_image(
                 expand_authors=True,
                 fallback_tag_queries=fb_tags,
             )
+            final_cands = group_candidate_versions(final_cands)
 
-    f_rank = next((i + 1 for i, c in enumerate(final_cands) if c.album_id == expected_id), None)
-    f_score = next((c.score for c in final_cands if c.album_id == expected_id), None)
+    if run_verify and final_cands:
+        ocr_lines = [c.query for c in final_aq if c.source_engine == "ocr" and len(c.query) >= 4]
+        final_cands = await verify_candidates_pages(
+            candidates=final_cands,
+            query_img=trimmed,
+            query_ocr_lines=ocr_lines,
+            jm_client=jm,
+            cfg=cfg,
+            thumbs_dir=get_thumbs_dir(),
+            job_id=f"bench_{img_path.stem}",
+        )
+        final_cands = group_candidate_versions(final_cands)
+
+    def _find_cand(cands_list: list, target_id: str) -> tuple[int | None, object | None]:
+        for idx, c in enumerate(cands_list):
+            if c.album_id == target_id or any(alt.album_id == target_id for alt in c.alt_versions):
+                return idx + 1, c
+        return None, None
+
+    f_rank, f_cand = _find_cand(final_cands, expected_id)
+    f_score = f_cand.score if f_cand else None
+    f_pm = f_cand.page_match if f_cand else None
     elapsed_ms = int((time.perf_counter() - t0) * 1000)
 
+    verify_txt = (
+        f"verified={f_pm.verified}({f_pm.method}:p{f_pm.page_index})" if f_pm else "verified=False"
+    )
     print(
         f"[{img_path.name}] target=JM{expected_id} trim={box['trimmed']} sz={trimmed.size} "
-        f"| Wave1: rank={w1_rank} score={w1_score} | Final: rank={f_rank} score={f_score} | {elapsed_ms}ms",
+        f"| Wave1: rank={w1_rank} score={w1_score} | Final: rank={f_rank} score={f_score} {verify_txt} | {elapsed_ms}ms",
         flush=True,
     )
     print(
@@ -177,7 +204,20 @@ async def eval_one_image(
         flush=True,
     )
     print("  Final auto_queries:", [(c.query, c.source_engine, c.weight) for c in final_aq], flush=True)
-    print("  Top3:", [(c.album_id, c.score, c.title[:36], c.match_reasons[:2]) for c in final_cands[:3]], flush=True)
+    print(
+        "  Top3:",
+        [
+            (
+                c.album_id,
+                c.score,
+                c.title[:34],
+                f"alts={len(c.alt_versions)}",
+                c.page_match.page_index if (c.page_match and c.page_match.verified) else None,
+            )
+            for c in final_cands[:3]
+        ],
+        flush=True,
+    )
 
     return {
         "file": img_path.name,
@@ -205,7 +245,7 @@ async def main_async(args: argparse.Namespace) -> int:
 
     results = []
     for img_path, expected in cases:
-        results.append(await eval_one_image(img_path, expected, cfg, jm, args.mode))
+        results.append(await eval_one_image(img_path, expected, cfg, jm, args.mode, run_verify=args.verify))
 
     total = len(results)
     hit1 = sum(1 for r in results if r["final_rank"] == 1)
@@ -221,6 +261,7 @@ def main() -> int:
     parser.add_argument("--dir", default=r"D:\题库", help="Benchmark folder containing images and 答案.xlsx")
     parser.add_argument("--mode", choices=("deep", "fast"), default="deep")
     parser.add_argument("--timeout", type=int, default=18)
+    parser.add_argument("--verify", action="store_true", help="Run Wave-3 inner-page verification & version grouping")
     parser.add_argument("--only", nargs="*", help="Filter image names or stems")
     args = parser.parse_args()
     return asyncio.run(main_async(args))

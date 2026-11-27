@@ -267,6 +267,24 @@ def _run_ocr_sync(image_bytes: bytes) -> list[tuple[str, float]]:
     return lines
 
 
+def ocr_image_text_lines(img: Image.Image) -> list[str]:
+    """Run local RapidOCR on an in-memory PIL image and return high-confidence text lines."""
+    work = img.convert("RGB")
+    if max(work.size) > 1600:
+        work = work.copy()
+        work.thumbnail((1600, 1600), Image.Resampling.LANCZOS)
+    engine = _get_ocr_engine()
+    result, _ = engine(np.array(work))
+    out: list[str] = []
+    if result:
+        for item in result:
+            if len(item) >= 3 and float(item[2]) >= 0.55:
+                txt = normalize_unicode(str(item[1])).strip()
+                if len(txt) >= 3 and not UI_BOILERPLATE_RE.search(txt):
+                    out.append(txt)
+    return out
+
+
 async def search_ocr(image_bytes: bytes, cfg: AppConfig) -> EngineResult:
     """Extract readable manga title/dialogue clues locally using RapidOCR."""
     start = time.perf_counter()
