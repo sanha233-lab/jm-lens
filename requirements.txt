@@ -1,0 +1,16 @@
+fastapi>=0.115.0
+uvicorn[standard]>=0.32.0
+python-multipart>=0.0.12
+pywebview>=6.0
+pythonnet>=3.0.5
+jmcomic>=2.7.0
+PicImageSearch[socks]>=3.12.0
+curl-cffi>=0.10.0
+httpx[socks]>=0.27.0
+Pillow>=11.0.0
+zhconv>=1.4.3
+rapidfuzz>=3.10.0
+pydantic>=2.0.0
+rapidocr-onnxruntime>=1.2.3
+pyinstaller>=6.10.0
+pytest>=8.3.0

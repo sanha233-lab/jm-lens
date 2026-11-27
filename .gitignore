@@ -1,0 +1,30 @@
+# Python environments & caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Build & packaging outputs
+build/
+dist/
+*.spec
+
+# Runtime portable data & logs
+data/
+*.db
+*.db-wal
+*.db-shm
+*.log
+*.tmp
+
+# Environment & IDE files
+.env
+.env.*
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

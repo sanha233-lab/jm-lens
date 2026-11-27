@@ -1,0 +1,992 @@
+/* Main frontend controller for JM Lens */
+
+const ENGINE_LABELS = {
+  yandex: "Yandex",
+  ocr: "本地 OCR",
+  saucenao: "SauceNAO",
+  ehentai: "E-Hentai",
+  ascii2d: "ASCII2D",
+  iqdb: "IQDB",
+};
+
+const state = {
+  config: null,
+  selectedFile: null,
+  selectedImageUrl: null,
+  sourceLabel: "",
+  activeEngines: { yandex: true, ocr: true, saucenao: true, ehentai: true, ascii2d: true, iqdb: true },
+  searching: false,
+  currentEs: null,
+  engineResults: {},
+  clues: [],
+  jmCandidates: [],
+  upstreamFilter: "all",
+  favoritesMap: new Map(),
+  historyList: [],
+};
+
+const $ = (id) => document.getElementById(id);
+
+let cropper = null;
+
+function showToast(message, kind = "info") {
+  const container = $("toastContainer");
+  const el = document.createElement("div");
+  el.className = `toast ${kind === "ok" ? "toast-ok" : kind === "err" ? "toast-err" : ""}`;
+  el.textContent = message;
+  container.appendChild(el);
+  setTimeout(() => {
+    el.style.opacity = "0";
+    el.style.transform = "translateY(4px)";
+    el.style.transition = "all 0.2s ease";
+    setTimeout(() => el.remove(), 200);
+  }, 2600);
+}
+
+function formatJmCopyValue(albumId) {
+  const fmt = state.config?.copy_format || "digits";
+  return fmt === "jm_prefix" ? `JM${albumId}` : String(albumId);
+}
+
+function escapeHtml(str) {
+  return String(str || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function formatRelativeTime(iso) {
+  if (!iso) return "";
+  try {
+    const dt = new Date(iso);
+    return dt.toLocaleString("zh-CN", {
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  } catch (_) {
+    return iso;
+  }
+}
+
+/* ---------------- Image Input & Cropper ---------------- */
+
+function loadBlobIntoCropper(blob, label) {
+  const objUrl = URL.createObjectURL(blob);
+  const img = new Image();
+  img.onload = () => {
+    state.selectedFile = blob;
+    state.selectedImageUrl = null;
+    state.sourceLabel = label || "本地图片";
+    $("emptyDropZone").classList.add("hidden");
+    $("cropperStage").classList.remove("hidden");
+    $("startSearchBtn").disabled = false;
+    cropper.setImage(img);
+    URL.revokeObjectURL(objUrl);
+  };
+  img.onerror = () => {
+    URL.revokeObjectURL(objUrl);
+    showToast("无法解码该图片格式", "err");
+  };
+  img.src = objUrl;
+}
+
+async function loadRemoteImageUrl(url) {
+  const clean = url.trim();
+  if (!clean) return;
+  if (!/^https?:\/\//i.test(clean)) {
+    showToast("请输入有效的 http:// 或 https:// 图片链接", "err");
+    return;
+  }
+  const btn = $("loadUrlBtn");
+  btn.disabled = true;
+  btn.textContent = "载入中...";
+  try {
+    const resp = await fetch(`/api/proxy/image?url=${encodeURIComponent(clean)}`);
+    if (!resp.ok) {
+      const txt = await resp.text();
+      throw new Error(txt || `HTTP ${resp.status}`);
+    }
+    const blob = await resp.blob();
+    loadBlobIntoCropper(blob, clean);
+    showToast("远程图片已载入，可框选后搜索", "ok");
+  } catch (err) {
+    showToast(`图片链接载入失败: ${err.message}`, "err");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "载入";
+  }
+}
+
+function clearLoadedImage() {
+  state.selectedFile = null;
+  state.selectedImageUrl = null;
+  state.sourceLabel = "";
+  cropper.clear();
+  $("cropperStage").classList.add("hidden");
+  $("emptyDropZone").classList.remove("hidden");
+  $("startSearchBtn").disabled = true;
+}
+
+async function handleAutoTrim() {
+  if (!state.selectedFile) return;
+  const btn = $("autoTrimBtn");
+  btn.disabled = true;
+  try {
+    const res = await ApiClient.previewPreprocess({
+      file: state.selectedFile,
+      autoTrim: true,
+    });
+    if (res.crop && res.crop.trimmed) {
+      cropper.setNormalizedCrop(res.crop);
+      showToast("已自动裁掉周边纯色边框", "ok");
+    } else {
+      cropper.resetCrop();
+      showToast("未检测到明显黑边或白边");
+    }
+  } catch (err) {
+    showToast(`去黑边失败: ${err.message}`, "err");
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+/* ---------------- Search Pipeline & SSE ---------------- */
+
+function setStepperStage(stageName, text = "") {
+  const order = ["upstream", "clues", "jm"];
+  const idx = order.indexOf(stageName);
+  document.querySelectorAll("#pipelineStepper .step-item").forEach((el) => {
+    const step = el.dataset.step;
+    const sIdx = order.indexOf(step);
+    el.classList.remove("active", "done");
+    if (stageName === "complete") {
+      el.classList.add("done");
+    } else if (sIdx < idx) {
+      el.classList.add("done");
+    } else if (sIdx === idx) {
+      el.classList.add("active");
+    }
+  });
+  $("pipelineStatusText").textContent = text;
+}
+
+function renderEnginePillsStatus(running = false) {
+  document.querySelectorAll("#enginePills .engine-pill").forEach((pill) => {
+    const eng = pill.dataset.engine;
+    const enabled = Boolean(state.activeEngines[eng]);
+    pill.classList.toggle("active", enabled);
+    pill.classList.remove("is-running", "is-error");
+    const meta = pill.querySelector(`[data-meta="${eng}"]`);
+    const res = state.engineResults[eng];
+
+    if (running && enabled && !res) {
+      pill.classList.add("is-running");
+      meta.textContent = "检索中";
+    } else if (res) {
+      if (res.status === "ok") {
+        meta.textContent = `${res.hits.length} 条`;
+      } else if (res.status === "empty") {
+        meta.textContent = "0 条";
+      } else if (res.status === "error") {
+        pill.classList.add("is-error");
+        meta.textContent = "异常";
+      } else {
+        meta.textContent = "";
+      }
+    } else {
+      meta.textContent = "";
+    }
+  });
+}
+
+function showJmSkeleton(show) {
+  $("jmSkeletonGrid").classList.toggle("hidden", !show);
+  if (show && !$("jmSkeletonGrid").children.length) {
+    $("jmSkeletonGrid").innerHTML = Array.from({ length: 6 })
+      .map(() => `<div class="skeleton-card"><div class="skeleton-shimmer"></div></div>`)
+      .join("");
+  }
+}
+
+function renderCluesChips(clues) {
+  const box = $("cluesChips");
+  if (!clues || !clues.length) {
+    box.classList.add("hidden");
+    box.innerHTML = "";
+    return;
+  }
+  box.classList.remove("hidden");
+  box.innerHTML = clues
+    .map(
+      (c) => `
+      <button type="button" class="clue-chip" data-query="${escapeHtml(c.query)}" title="点击立即用此线索搜禁漫: ${escapeHtml(c.query)}">
+        <span class="clue-chip-kind">${escapeHtml(c.label || c.kind)}</span>
+        <span class="clue-chip-text">${escapeHtml(c.query)}</span>
+      </button>`
+    )
+    .join("");
+  box.querySelectorAll(".clue-chip").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const q = btn.dataset.query;
+      $("manualJmInput").value = q;
+      runManualJmSearch(q);
+    });
+  });
+}
+
+function renderJmCandidates(candidates) {
+  state.jmCandidates = candidates || [];
+  $("jmCountPill").textContent = String(state.jmCandidates.length);
+  showJmSkeleton(false);
+
+  const grid = $("jmResultsGrid");
+  const empty = $("jmEmptyState");
+
+  if (!state.jmCandidates.length) {
+    grid.classList.add("hidden");
+    empty.classList.remove("hidden");
+    empty.querySelector("h2").textContent = "暂未直接匹配到禁漫本子";
+    empty.querySelector("p").textContent =
+      "可以点击上方提取的画师/日文线索微调搜索，或切换到「外站原始结果」查看 SauceNAO / E-Hentai 原始标题后手动精简关键词。";
+    return;
+  }
+
+  empty.classList.add("hidden");
+  grid.classList.remove("hidden");
+  grid.innerHTML = state.jmCandidates.map((c) => buildJmCardHtml(c)).join("");
+  bindJmCardEvents(grid, state.jmCandidates);
+}
+
+function buildJmCardHtml(c) {
+  const isFav = state.favoritesMap.has(String(c.album_id)) || Boolean(c.is_favorite);
+  const score = Number(c.score || 0);
+  const scoreCls = score >= 78 ? "jm-score-high" : score >= 52 ? "jm-score-mid" : "jm-score-low";
+  const copyVal = formatJmCopyValue(c.album_id);
+  const reasons = (c.match_reasons || []).slice(0, 2);
+  const tags = (c.tags || []).slice(0, 4);
+
+  return `
+    <article class="jm-card" data-album-id="${escapeHtml(c.album_id)}">
+      <div class="jm-cover-box" data-zoom-src="${escapeHtml(c.cover_url)}">
+        <img src="${escapeHtml(c.cover_url)}" alt="${escapeHtml(c.title)}" loading="lazy"
+             onerror="this.style.display='none';" />
+        ${score > 0 ? `<span class="jm-score-badge ${scoreCls}">${score.toFixed(0)}% 匹配</span>` : ""}
+        <button type="button" class="jm-fav-btn ${isFav ? "active" : ""}" data-fav-id="${escapeHtml(c.album_id)}" title="${isFav ? "取消收藏" : "收藏车牌"}">
+          <svg viewBox="0 0 24 24" fill="${isFav ? "currentColor" : "none"}" stroke="currentColor" stroke-width="2" class="icon-xs">
+            <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/>
+          </svg>
+        </button>
+      </div>
+      <div class="jm-card-body">
+        <div class="jm-id-row">
+          <button type="button" class="jm-copy-btn" data-copy-id="${escapeHtml(c.album_id)}" title="点击复制车牌号 ${escapeHtml(copyVal)}">
+            JM ${escapeHtml(c.album_id)} · 复制
+          </button>
+          <button type="button" class="jm-open-btn" data-open-url="${escapeHtml(c.web_url)}" title="在浏览器中打开">
+            打开 ↗
+          </button>
+        </div>
+        <div class="jm-title" title="${escapeHtml(c.title)}">${escapeHtml(c.title)}</div>
+        <div class="jm-meta">
+          ${c.author ? `<span>画师: ${escapeHtml(c.author)}</span>` : ""}
+          ${c.category ? `<span>· ${escapeHtml(c.category)}</span>` : ""}
+          ${c.page_count ? `<span>· ${c.page_count}P</span>` : ""}
+        </div>
+        ${c.matched_queries && c.matched_queries.length ? `<div class="jm-clue-hit" title="命中线索: ${escapeHtml(c.matched_queries.join(" / "))}">命中线索: ${escapeHtml(c.matched_queries[0])}</div>` : ""}
+        <div class="jm-reasons">
+          ${reasons.map((r) => `<span class="reason-tag">${escapeHtml(r)}</span>`).join("")}
+          ${tags.map((t) => `<span class="plain-tag">${escapeHtml(t)}</span>`).join("")}
+        </div>
+      </div>
+    </article>`;
+}
+
+function bindJmCardEvents(container, candidatesList) {
+  const byId = new Map(candidatesList.map((c) => [String(c.album_id), c]));
+
+  container.querySelectorAll("[data-zoom-src]").forEach((box) => {
+    box.addEventListener("click", (e) => {
+      if (e.target.closest("button")) return;
+      openLightbox(box.dataset.zoomSrc);
+    });
+  });
+
+  container.querySelectorAll("[data-copy-id]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const val = formatJmCopyValue(btn.dataset.copyId);
+      await copyTextSafe(val);
+      showToast(`已复制车牌号: ${val}`, "ok");
+    });
+  });
+
+  container.querySelectorAll("[data-open-url]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      try {
+        await ApiClient.openExternal(btn.dataset.openUrl);
+      } catch (err) {
+        showToast(`打开链接失败: ${err.message}`, "err");
+      }
+    });
+  });
+
+  container.querySelectorAll("[data-fav-id]").forEach((btn) => {
+    btn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      const aid = btn.dataset.favId;
+      const item = byId.get(String(aid));
+      try {
+        if (state.favoritesMap.has(String(aid))) {
+          await ApiClient.removeFavorite(aid);
+          state.favoritesMap.delete(String(aid));
+          showToast(`已取消收藏 JM${aid}`);
+        } else if (item) {
+          const saved = await ApiClient.addFavorite({
+            album_id: aid,
+            title: item.title,
+            author: item.author || "",
+            category: item.category || "",
+            tags: item.tags || [],
+          });
+          state.favoritesMap.set(String(aid), saved);
+          showToast(`已收藏车牌 JM${aid}`, "ok");
+        }
+        updateBadges();
+        // Refresh button visual state in current container
+        const nowFav = state.favoritesMap.has(String(aid));
+        btn.classList.toggle("active", nowFav);
+        const svg = btn.querySelector("svg");
+        if (svg) svg.setAttribute("fill", nowFav ? "currentColor" : "none");
+      } catch (err) {
+        showToast(`收藏操作失败: ${err.message}`, "err");
+      }
+    });
+  });
+}
+
+function renderUpstreamView() {
+  const statusStrip = $("engineStatusStrip");
+  const resultsList = Object.values(state.engineResults);
+
+  statusStrip.innerHTML = resultsList
+    .map((res) => {
+      const label = ENGINE_LABELS[res.engine] || res.engine;
+      let statusDesc = `${res.hits.length} 条结果 · ${res.elapsed_ms}ms`;
+      if (res.status === "empty") statusDesc = `无匹配结果 · ${res.elapsed_ms}ms`;
+      if (res.status === "skipped") statusDesc = "未启用";
+      if (res.status === "error") statusDesc = res.error_message || "查询失败";
+
+      return `
+        <div class="eng-status-card">
+          <div class="eng-status-top">
+            <span class="engine-badge badge-${escapeHtml(res.engine)}">${escapeHtml(label)}</span>
+            ${res.search_url ? `<button type="button" class="btn btn-ghost btn-xs" data-open-ext="${escapeHtml(res.search_url)}">原站结果 ↗</button>` : ""}
+          </div>
+          <div class="eng-status-msg">${escapeHtml(statusDesc)}</div>
+          ${res.hint ? `<div class="eng-status-hint">${escapeHtml(res.hint)}</div>` : ""}
+        </div>`;
+    })
+    .join("");
+
+  statusStrip.querySelectorAll("[data-open-ext]").forEach((btn) => {
+    btn.addEventListener("click", () => ApiClient.openExternal(btn.dataset.openExt));
+  });
+
+  const allHits = [];
+  for (const res of resultsList) {
+    if (res.status !== "ok") continue;
+    for (const h of res.hits) {
+      if (state.upstreamFilter === "all" || h.engine === state.upstreamFilter) {
+        allHits.push(h);
+      }
+    }
+  }
+
+  const totalHits = resultsList.reduce((acc, r) => acc + (r.hits ? r.hits.length : 0), 0);
+  $("upstreamCountPill").textContent = String(totalHits);
+
+  const listEl = $("upstreamList");
+  if (!allHits.length) {
+    listEl.innerHTML = `<div class="diag-placeholder" style="padding:24px;text-align:center;">暂无符合条件的外站结果</div>`;
+    return;
+  }
+
+  listEl.innerHTML = allHits
+    .map((h) => {
+      const label = ENGINE_LABELS[h.engine] || h.engine;
+      const thumbUrl = h.thumbnail ? `/api/proxy/image?url=${encodeURIComponent(h.thumbnail)}` : "";
+      const displayTitle = h.title_jp || h.title || h.source_site || "未命名结果";
+      const clueCandidate = h.title_jp || h.title || h.author || "";
+
+      return `
+        <div class="upstream-item">
+          ${thumbUrl ? `<img class="upstream-thumb" src="${escapeHtml(thumbUrl)}" loading="lazy" data-zoom-src="${escapeHtml(thumbUrl)}" onerror="this.style.display='none';" />` : ""}
+          <div class="upstream-info">
+            <div class="upstream-top-line">
+              <span class="engine-badge badge-${escapeHtml(h.engine)}">${escapeHtml(label)}</span>
+              ${h.similarity !== null && h.similarity !== undefined ? `<span class="mono-badge">相似度 ${h.similarity}%</span>` : ""}
+              ${h.source_site ? `<span class="plain-tag">${escapeHtml(h.source_site)}</span>` : ""}
+            </div>
+            <div class="upstream-title">${escapeHtml(displayTitle)}</div>
+            ${h.title && h.title_jp && h.title !== h.title_jp ? `<div class="upstream-sub">英文/副标题: ${escapeHtml(h.title)}</div>` : ""}
+            <div class="upstream-sub">
+              ${h.author ? `画师: ${escapeHtml(h.author)}` : ""}
+              ${h.circle ? ` · 社团: ${escapeHtml(h.circle)}` : ""}
+              ${h.material ? ` · 原作: ${escapeHtml(h.material)}` : ""}
+            </div>
+            <div class="upstream-actions">
+              ${clueCandidate ? `<button type="button" class="btn btn-secondary btn-xs" data-clue-search="${escapeHtml(clueCandidate)}">用此线索反查禁漫</button>` : ""}
+              ${h.author ? `<button type="button" class="btn btn-ghost btn-xs" data-clue-search="${escapeHtml(h.author)}">搜画师: ${escapeHtml(h.author)}</button>` : ""}
+              ${h.url ? `<button type="button" class="btn btn-ghost btn-xs" data-open-ext="${escapeHtml(h.url)}">打开来源 ↗</button>` : ""}
+            </div>
+          </div>
+        </div>`;
+    })
+    .join("");
+
+  listEl.querySelectorAll("[data-zoom-src]").forEach((img) => {
+    img.addEventListener("click", () => openLightbox(img.dataset.zoomSrc));
+  });
+  listEl.querySelectorAll("[data-open-ext]").forEach((btn) => {
+    btn.addEventListener("click", () => ApiClient.openExternal(btn.dataset.openExt));
+  });
+  listEl.querySelectorAll("[data-clue-search]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const raw = btn.dataset.clueSearch;
+      const cleaned = raw.replace(/^(\([^)]*\)\s*)?\[[^\]]+\]\s*/, "").split("|")[0].trim() || raw;
+      $("manualJmInput").value = cleaned;
+      switchResultTab("jm");
+      runManualJmSearch(cleaned);
+    });
+  });
+}
+
+async function runImageSearch() {
+  if (!state.selectedFile || state.searching) return;
+  const enabledCount = Object.values(state.activeEngines).filter(Boolean).length;
+  if (!enabledCount) {
+    showToast("请至少启用一个识图引擎", "err");
+    return;
+  }
+
+  if (state.currentEs) {
+    state.currentEs.close();
+    state.currentEs = null;
+  }
+
+  state.searching = true;
+  state.engineResults = {};
+  state.clues = [];
+  state.jmCandidates = [];
+  $("startSearchBtn").disabled = true;
+  $("startSearchLabel").textContent = "正在识图搜索...";
+  $("jmResultsGrid").classList.add("hidden");
+  $("jmEmptyState").classList.add("hidden");
+  $("jmCountPill").textContent = "0";
+  $("upstreamCountPill").textContent = "0";
+  renderCluesChips([]);
+  showJmSkeleton(true);
+  renderEnginePillsStatus(true);
+  setStepperStage("upstream", "提交图片中...");
+
+  try {
+    const startRes = await ApiClient.startSearch({
+      file: state.selectedFile,
+      crop: cropper.getCropParams(),
+      autoTrim: false,
+      engines: state.activeEngines,
+      sourceLabel: state.sourceLabel,
+    });
+
+    state.currentEs = ApiClient.streamSearch(startRes.job_id, {
+      stage: (data) => {
+        setStepperStage(data.stage, data.message || "");
+      },
+      engine_done: (res) => {
+        state.engineResults[res.engine] = res;
+        renderEnginePillsStatus(true);
+        renderUpstreamView();
+      },
+      clues_ready: (data) => {
+        state.clues = data.clues || [];
+        renderCluesChips(state.clues);
+      },
+      jm_done: (data) => {
+        renderJmCandidates(data.candidates || []);
+      },
+      complete: (payload) => {
+        state.searching = false;
+        $("startSearchBtn").disabled = false;
+        $("startSearchLabel").textContent = "开始识图并反查禁漫";
+        renderEnginePillsStatus(false);
+        setStepperStage("complete", `完成 · 命中 ${payload.jm_candidates?.length || 0} 个禁漫结果`);
+        refreshHistory();
+      },
+      error: (errData) => {
+        state.searching = false;
+        showJmSkeleton(false);
+        $("startSearchBtn").disabled = false;
+        $("startSearchLabel").textContent = "开始识图并反查禁漫";
+        renderEnginePillsStatus(false);
+        setStepperStage("complete", "搜索中断");
+        showToast(errData.message || "搜索过程中出现错误", "err");
+      },
+      streamError: () => {
+        if (state.searching) {
+          state.searching = false;
+          showJmSkeleton(false);
+          $("startSearchBtn").disabled = false;
+          $("startSearchLabel").textContent = "开始识图并反查禁漫";
+          renderEnginePillsStatus(false);
+        }
+      },
+    });
+  } catch (err) {
+    state.searching = false;
+    showJmSkeleton(false);
+    $("startSearchBtn").disabled = false;
+    $("startSearchLabel").textContent = "开始识图并反查禁漫";
+    renderEnginePillsStatus(false);
+    showToast(`启动搜索失败: ${err.message}`, "err");
+  }
+}
+
+async function runManualJmSearch(query) {
+  const q = (query || $("manualJmInput").value || "").trim();
+  if (!q) return;
+  const btn = $("manualJmBtn");
+  btn.disabled = true;
+  btn.textContent = "搜索中...";
+  showJmSkeleton(true);
+  $("jmResultsGrid").classList.add("hidden");
+  $("jmEmptyState").classList.add("hidden");
+  setStepperStage("jm", `正在站内检索「${q}」...`);
+
+  try {
+    const res = await ApiClient.manualJmSearch(q, 1);
+    renderJmCandidates(res.candidates || []);
+    setStepperStage("complete", `站内搜索命中 ${res.candidates?.length || 0} 条`);
+  } catch (err) {
+    showJmSkeleton(false);
+    showToast(`站内搜索失败: ${err.message}`, "err");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "站内搜索";
+  }
+}
+
+/* ---------------- History & Favorites ---------------- */
+
+async function refreshHistory() {
+  try {
+    const res = await ApiClient.getHistory(60);
+    state.historyList = res.items || [];
+    renderHistoryGrid();
+    updateBadges();
+  } catch (_) {}
+}
+
+function renderHistoryGrid() {
+  const grid = $("historyGrid");
+  if (!state.historyList.length) {
+    grid.innerHTML = `<div class="diag-placeholder" style="padding:36px;text-align:center;grid-column:1/-1;">暂无历史搜索记录</div>`;
+    return;
+  }
+  grid.innerHTML = state.historyList
+    .map(
+      (item) => `
+      <div class="history-card" data-history-id="${escapeHtml(item.id)}">
+        <img class="history-thumb" src="/api/thumb/${escapeHtml(item.thumb_path)}" onerror="this.style.opacity='0.15';" />
+        <div class="history-meta">
+          <div class="history-title" title="${escapeHtml(item.top_jm_title || item.source_label)}">
+            ${item.top_jm_id ? `JM${escapeHtml(item.top_jm_id)} · ${escapeHtml(item.top_jm_title || "")}` : escapeHtml(item.source_label || "识图记录")}
+          </div>
+          <div class="history-sub">
+            禁漫命中 ${item.jm_count} 条 · 外站线索 ${item.upstream_count} 条
+          </div>
+          <div class="history-foot">
+            <span class="history-sub">${escapeHtml(formatRelativeTime(item.created_at))}</span>
+            <button type="button" class="btn btn-ghost btn-xs" data-del-history="${escapeHtml(item.id)}">删除</button>
+          </div>
+        </div>
+      </div>`
+    )
+    .join("");
+
+  grid.querySelectorAll("[data-del-history]").forEach((btn) => {
+    btn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      const id = btn.dataset.delHistory;
+      await ApiClient.deleteHistory(id);
+      await refreshHistory();
+      showToast("已删除该历史记录");
+    });
+  });
+
+  grid.querySelectorAll(".history-card").forEach((card) => {
+    card.addEventListener("click", async () => {
+      try {
+        const rec = await ApiClient.getHistoryDetail(card.dataset.historyId);
+        const payload = rec.payload || {};
+        state.engineResults = {};
+        for (const r of payload.engine_results || []) {
+          state.engineResults[r.engine] = r;
+        }
+        state.clues = payload.clues || [];
+        renderEnginePillsStatus(false);
+        renderCluesChips(state.clues);
+        renderUpstreamView();
+        renderJmCandidates(payload.jm_candidates || []);
+        setStepperStage("complete", `已还原历史记录 (${formatRelativeTime(rec.created_at)})`);
+        switchMainView("search");
+        switchResultTab("jm");
+      } catch (err) {
+        showToast(`加载历史失败: ${err.message}`, "err");
+      }
+    });
+  });
+}
+
+async function refreshFavorites() {
+  try {
+    const res = await ApiClient.getFavorites();
+    state.favoritesMap = new Map((res.items || []).map((it) => [String(it.album_id), it]));
+    renderFavoritesGrid();
+    updateBadges();
+  } catch (_) {}
+}
+
+function renderFavoritesGrid() {
+  const grid = $("favoritesGrid");
+  const filter = ($("favFilterInput").value || "").trim().toLowerCase();
+  const items = Array.from(state.favoritesMap.values()).filter((it) => {
+    if (!filter) return true;
+    return (
+      String(it.album_id).includes(filter) ||
+      (it.title || "").toLowerCase().includes(filter) ||
+      (it.author || "").toLowerCase().includes(filter)
+    );
+  });
+
+  if (!items.length) {
+    grid.innerHTML = `<div class="diag-placeholder" style="padding:36px;text-align:center;grid-column:1/-1;">暂无收藏车牌，可在搜索结果卡片右上角点击书签收藏</div>`;
+    return;
+  }
+
+  const pseudoCandidates = items.map((it) => ({
+    ...it,
+    score: 0,
+    match_reasons: [],
+    is_favorite: true,
+  }));
+  grid.innerHTML = pseudoCandidates.map((c) => buildJmCardHtml(c)).join("");
+  bindJmCardEvents(grid, pseudoCandidates);
+}
+
+function updateBadges() {
+  const hBadge = $("historyBadge");
+  const fBadge = $("favoritesBadge");
+  hBadge.textContent = String(state.historyList.length);
+  hBadge.classList.toggle("hidden", state.historyList.length === 0);
+  fBadge.textContent = String(state.favoritesMap.size);
+  fBadge.classList.toggle("hidden", state.favoritesMap.size === 0);
+}
+
+/* ---------------- Settings & Diagnostics ---------------- */
+
+function updateProxyIndicator(cfg) {
+  const pill = $("proxyIndicator");
+  pill.classList.remove("is-proxy", "is-direct");
+  if (cfg.effective_proxy) {
+    pill.classList.add("is-proxy");
+    pill.title = `当前生效代理: ${cfg.effective_proxy}`;
+    pill.querySelector(".proxy-label").textContent = "代理";
+  } else {
+    pill.classList.add("is-direct");
+    pill.title = "当前为直连模式（未检测到有效代理）";
+    pill.querySelector(".proxy-label").textContent = "直连";
+  }
+}
+
+function populateSettingsForm(cfg) {
+  $("cfgProxyMode").value = cfg.proxy_mode || "system";
+  $("cfgCustomProxy").value = cfg.custom_proxy || "";
+  $("cfgJmUseProxy").checked = Boolean(cfg.jm_use_proxy);
+  $("cfgSaucenaoKey").value = cfg.saucenao_api_key || "";
+  $("cfgEhentaiCookies").value = cfg.ehentai_cookies || "";
+  $("cfgUseExhentai").checked = Boolean(cfg.use_exhentai);
+  $("cfgAscii2dBovw").checked = Boolean(cfg.ascii2d_bovw);
+  $("cfgCopyFormat").value = cfg.copy_format || "digits";
+  $("cfgJmWebBase").value = cfg.jm_web_base || "https://18comic.vip";
+  $("cfgJmDomains").value = (cfg.jm_domains || []).join("\n");
+  $("cfgTimeout").value = cfg.request_timeout || 25;
+
+  const detected = cfg.detected_system_proxy;
+  $("detectedProxyHint").textContent = detected
+    ? `当前检测到系统代理: ${detected}`
+    : "当前未检测到系统环境变量或 Windows 系统代理";
+}
+
+function openSettings() {
+  if (state.config) populateSettingsForm(state.config);
+  $("settingsBackdrop").classList.remove("hidden");
+  $("settingsDrawer").classList.remove("hidden");
+}
+
+function closeSettings() {
+  $("settingsBackdrop").classList.add("hidden");
+  $("settingsDrawer").classList.add("hidden");
+}
+
+async function saveSettings() {
+  const btn = $("saveSettingsBtn");
+  btn.disabled = true;
+  try {
+    const patch = {
+      proxy_mode: $("cfgProxyMode").value,
+      custom_proxy: $("cfgCustomProxy").value.trim(),
+      jm_use_proxy: $("cfgJmUseProxy").checked,
+      saucenao_api_key: $("cfgSaucenaoKey").value.trim(),
+      ehentai_cookies: $("cfgEhentaiCookies").value.trim(),
+      use_exhentai: $("cfgUseExhentai").checked,
+      ascii2d_bovw: $("cfgAscii2dBovw").checked,
+      copy_format: $("cfgCopyFormat").value,
+      jm_web_base: $("cfgJmWebBase").value.trim(),
+      jm_domains: $("cfgJmDomains").value,
+      request_timeout: Number($("cfgTimeout").value || 25),
+      engines: state.activeEngines,
+    };
+    const updated = await ApiClient.saveConfig(patch);
+    state.config = updated;
+    updateProxyIndicator(updated);
+    populateSettingsForm(updated);
+    if (state.jmCandidates.length) renderJmCandidates(state.jmCandidates);
+    showToast("设置已保存", "ok");
+    closeSettings();
+  } catch (err) {
+    showToast(`保存设置失败: ${err.message}`, "err");
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function runConnectivityTest() {
+  const btn = $("testConnBtn");
+  const box = $("diagResults");
+  btn.disabled = true;
+  btn.textContent = "测试中...";
+  box.innerHTML = `<div class="diag-placeholder">正在并发探测禁漫与识图站连通性...</div>`;
+  try {
+    const res = await ApiClient.testConnection();
+    box.innerHTML = (res.services || [])
+      .map(
+        (s) => `
+        <div class="diag-row">
+          <span>${escapeHtml(s.name)}</span>
+          <span style="color:${s.ok ? "var(--ok)" : "var(--err)"};font-family:var(--font-mono);font-size:11.5px;">
+            ${s.ok ? "✓" : "✕"} ${escapeHtml(s.message)} (${s.latency_ms}ms)
+          </span>
+        </div>`
+      )
+      .join("");
+  } catch (err) {
+    box.innerHTML = `<div class="diag-placeholder" style="color:var(--err);">测试失败: ${escapeHtml(err.message)}</div>`;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "立即测试";
+  }
+}
+
+/* ---------------- View Switching & Lightbox ---------------- */
+
+function switchMainView(viewName) {
+  document.querySelectorAll(".rail-btn[data-view]").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.view === viewName);
+  });
+  document.querySelectorAll(".main-content > .view").forEach((v) => {
+    v.classList.toggle("active", v.id === `view-${viewName}`);
+  });
+  if (viewName === "history") refreshHistory();
+  if (viewName === "favorites") refreshFavorites();
+}
+
+function switchResultTab(tabName) {
+  document.querySelectorAll(".tab-btn[data-tab]").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.tab === tabName);
+  });
+  document.querySelectorAll(".tab-pane").forEach((pane) => {
+    pane.classList.toggle("active", pane.id === `tab-${tabName}`);
+  });
+}
+
+function openLightbox(src) {
+  if (!src) return;
+  $("lightboxImg").src = src;
+  $("lightboxModal").classList.remove("hidden");
+}
+
+function closeLightbox() {
+  $("lightboxModal").classList.add("hidden");
+  $("lightboxImg").src = "";
+}
+
+/* ---------------- Bootstrap ---------------- */
+
+async function initApp() {
+  cropper = new ImageCropper($("cropCanvas"), (size) => {
+    $("cropSizeBadge").textContent = `${size.w} × ${size.h} px`;
+  });
+
+  // Rail view navigation
+  document.querySelectorAll(".rail-btn[data-view]").forEach((btn) => {
+    btn.addEventListener("click", () => switchMainView(btn.dataset.view));
+  });
+
+  // Result tabs & upstream filter chips
+  document.querySelectorAll(".tab-btn[data-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => switchResultTab(btn.dataset.tab));
+  });
+  document.querySelectorAll("#upstreamFilters .filter-chip").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.upstreamFilter = btn.dataset.filter;
+      document.querySelectorAll("#upstreamFilters .filter-chip").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      renderUpstreamView();
+    });
+  });
+
+  // File & URL input
+  $("chooseFileArea").addEventListener("click", () => $("fileInput").click());
+  $("pickFileBtn").addEventListener("click", (e) => {
+    e.stopPropagation();
+    $("fileInput").click();
+  });
+  $("fileInput").addEventListener("change", (e) => {
+    const file = e.target.files?.[0];
+    if (file) loadBlobIntoCropper(file, file.name);
+    e.target.value = "";
+  });
+
+  $("loadUrlBtn").addEventListener("click", () => loadRemoteImageUrl($("imageUrlInput").value));
+  $("imageUrlInput").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") loadRemoteImageUrl($("imageUrlInput").value);
+  });
+
+  // Cropper actions
+  $("autoTrimBtn").addEventListener("click", handleAutoTrim);
+  $("resetCropBtn").addEventListener("click", () => cropper.resetCrop());
+  $("clearImageBtn").addEventListener("click", clearLoadedImage);
+
+  // Engine pills toggle
+  document.querySelectorAll("#enginePills .engine-pill").forEach((pill) => {
+    pill.addEventListener("click", () => {
+      const eng = pill.dataset.engine;
+      state.activeEngines[eng] = !state.activeEngines[eng];
+      renderEnginePillsStatus(state.searching);
+      ApiClient.saveConfig({ engines: state.activeEngines }).catch(() => {});
+    });
+  });
+
+  // Search triggers
+  $("startSearchBtn").addEventListener("click", runImageSearch);
+  $("manualJmBtn").addEventListener("click", () => runManualJmSearch());
+  $("manualJmInput").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") runManualJmSearch();
+  });
+
+  // History & Favorites controls
+  $("clearHistoryBtn").addEventListener("click", async () => {
+    if (!state.historyList.length) return;
+    await ApiClient.clearHistory();
+    await refreshHistory();
+    showToast("已清空全部搜索历史");
+  });
+  $("favFilterInput").addEventListener("input", renderFavoritesGrid);
+
+  // Settings drawer
+  $("openSettingsBtn").addEventListener("click", openSettings);
+  $("closeSettingsBtn").addEventListener("click", closeSettings);
+  $("settingsBackdrop").addEventListener("click", closeSettings);
+  $("saveSettingsBtn").addEventListener("click", saveSettings);
+  $("testConnBtn").addEventListener("click", runConnectivityTest);
+
+  // Lightbox
+  $("closeLightboxBtn").addEventListener("click", closeLightbox);
+  $("lightboxModal").addEventListener("click", (e) => {
+    if (e.target === $("lightboxModal")) closeLightbox();
+  });
+
+  // Global clipboard paste (Ctrl+V)
+  window.addEventListener("paste", (e) => {
+    const items = e.clipboardData?.items || [];
+    for (const item of items) {
+      if (item.type && item.type.startsWith("image/")) {
+        const blob = item.getAsFile();
+        if (blob) {
+          e.preventDefault();
+          switchMainView("search");
+          loadBlobIntoCropper(blob, "剪贴板截图");
+          showToast("已从剪贴板载入截图", "ok");
+          return;
+        }
+      }
+    }
+  });
+
+  // Global Drag & Drop
+  let dragDepth = 0;
+  window.addEventListener("dragenter", (e) => {
+    if (e.dataTransfer?.types?.includes("Files")) {
+      e.preventDefault();
+      dragDepth++;
+      $("dropOverlay").classList.remove("hidden");
+    }
+  });
+  window.addEventListener("dragover", (e) => {
+    if (e.dataTransfer?.types?.includes("Files")) e.preventDefault();
+  });
+  window.addEventListener("dragleave", () => {
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) $("dropOverlay").classList.add("hidden");
+  });
+  window.addEventListener("drop", (e) => {
+    e.preventDefault();
+    dragDepth = 0;
+    $("dropOverlay").classList.add("hidden");
+    const file = e.dataTransfer?.files?.[0];
+    if (file && file.type.startsWith("image/")) {
+      switchMainView("search");
+      loadBlobIntoCropper(file, file.name);
+    } else if (file) {
+      showToast("请拖入图片文件 (JPG / PNG / WebP)", "err");
+    }
+  });
+
+  // Keyboard shortcuts
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      closeLightbox();
+      closeSettings();
+    }
+    if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && state.selectedFile && !state.searching) {
+      runImageSearch();
+    }
+  });
+
+  // Load initial data
+  try {
+    const cfg = await ApiClient.getConfig();
+    state.config = cfg;
+    if (cfg.engines) state.activeEngines = { ...cfg.engines };
+    updateProxyIndicator(cfg);
+    renderEnginePillsStatus(false);
+  } catch (err) {
+    showToast(`读取配置失败: ${err.message}`, "err");
+  }
+
+  await Promise.all([refreshHistory(), refreshFavorites()]);
+}
+
+window.addEventListener("DOMContentLoaded", initApp);

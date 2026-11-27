@@ -1,0 +1,418 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>JM Lens — 禁漫识图搜本</title>
+  <link rel="stylesheet" href="/css/style.css" />
+</head>
+<body>
+  <div class="ambient-glow ambient-glow-a"></div>
+  <div class="ambient-glow ambient-glow-b"></div>
+
+  <!-- Drag & Drop Full-Screen Overlay -->
+  <div id="dropOverlay" class="drop-overlay hidden">
+    <div class="drop-overlay-card">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" class="icon-xl">
+        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+        <polyline points="17 8 12 3 7 8"/>
+        <line x1="12" y1="3" x2="12" y2="15"/>
+      </svg>
+      <div class="drop-overlay-title">松开即可载入图片</div>
+      <div class="drop-overlay-sub">支持 JPG / PNG / WebP，载入后可框选单格区域或直接搜图</div>
+    </div>
+  </div>
+
+  <div class="app-shell">
+    <!-- Left Navigation Rail -->
+    <aside class="nav-rail">
+      <div class="brand-emblem" title="JM Lens — 禁漫识图搜本">
+        <svg viewBox="0 0 36 36" fill="none" class="brand-svg">
+          <defs>
+            <linearGradient id="jmBrandGrad" x1="0" y1="0" x2="36" y2="36" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#ff4d6d"/>
+              <stop offset="100%" stop-color="#ff7a59"/>
+            </linearGradient>
+          </defs>
+          <rect x="2" y="2" width="32" height="32" rx="9" fill="#151823" stroke="rgba(255,255,255,0.1)"/>
+          <circle cx="16.5" cy="16.5" r="7.5" stroke="url(#jmBrandGrad)" stroke-width="2.6"/>
+          <path d="M22 22L28 28" stroke="url(#jmBrandGrad)" stroke-width="2.8" stroke-linecap="round"/>
+          <path d="M14 14.5h5M14 18h3.5" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" opacity="0.9"/>
+        </svg>
+      </div>
+
+      <nav class="rail-nav">
+        <button class="rail-btn active" data-view="search" title="识图搜本">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
+            <circle cx="11" cy="11" r="7"/>
+            <path d="m21 21-4.3-4.3"/>
+          </svg>
+          <span>搜图</span>
+        </button>
+
+        <button class="rail-btn" data-view="history" title="搜索历史">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
+            <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>
+            <path d="M3 3v5h5"/>
+            <path d="M12 7v5l4 2"/>
+          </svg>
+          <span>历史</span>
+          <span id="historyBadge" class="rail-badge hidden">0</span>
+        </button>
+
+        <button class="rail-btn" data-view="favorites" title="车牌收藏夹">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
+            <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/>
+          </svg>
+          <span>收藏</span>
+          <span id="favoritesBadge" class="rail-badge hidden">0</span>
+        </button>
+      </nav>
+
+      <div class="rail-footer">
+        <div id="proxyIndicator" class="proxy-pill" title="代理状态检查中...">
+          <span class="status-dot"></span>
+          <span class="proxy-label">网络</span>
+        </div>
+
+        <button id="openSettingsBtn" class="rail-btn" title="设置与接口诊断">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
+            <circle cx="12" cy="12" r="3"/>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+          </svg>
+          <span>设置</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- Main Views Container -->
+    <main class="main-content">
+      <!-- VIEW: SEARCH -->
+      <section id="view-search" class="view active">
+        <div class="search-layout">
+          <!-- Left Column: Input + Interactive Cropper -->
+          <aside class="input-panel">
+            <div class="panel-header">
+              <div>
+                <h1 class="panel-title">JM Lens</h1>
+                <p class="panel-subtitle">多引擎识图 · 智能反查禁漫车牌</p>
+              </div>
+              <span class="kbd-hint" title="全局快捷操作">Ctrl+V 贴图</span>
+            </div>
+
+            <!-- Empty Drop Zone -->
+            <div id="emptyDropZone" class="drop-zone">
+              <input id="fileInput" type="file" accept="image/*" hidden />
+              <div class="drop-zone-inner" id="chooseFileArea">
+                <div class="drop-icon-ring">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7">
+                    <rect x="3" y="3" width="18" height="18" rx="3"/>
+                    <circle cx="8.5" cy="8.5" r="1.5"/>
+                    <path d="m21 15-5-5L5 21"/>
+                  </svg>
+                </div>
+                <div class="drop-title">粘贴、拖拽或点击选择图片</div>
+                <div class="drop-desc">支持漫画封面、内页截图、微信/QQ 转发图</div>
+                <button type="button" id="pickFileBtn" class="btn btn-secondary btn-sm">浏览本地图片</button>
+              </div>
+
+              <div class="url-loader">
+                <input id="imageUrlInput" type="url" class="text-input" placeholder="或粘贴图片直链 URL (https://...)" />
+                <button type="button" id="loadUrlBtn" class="btn btn-ghost btn-sm">载入</button>
+              </div>
+            </div>
+
+            <!-- Active Canvas Cropper -->
+            <div id="cropperStage" class="cropper-stage hidden">
+              <div class="cropper-toolbar">
+                <span id="cropSizeBadge" class="mono-badge">0 × 0 px</span>
+                <div class="cropper-actions">
+                  <button type="button" id="autoTrimBtn" class="btn btn-ghost btn-xs" title="自动识别并裁掉上下左右黑边/白边/聊天边框">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="icon-xs">
+                      <path d="M6 2v14a2 2 0 0 0 2 2h14"/>
+                      <path d="M18 22V8a2 2 0 0 0-2-2H2"/>
+                    </svg>
+                    自动去黑边
+                  </button>
+                  <button type="button" id="resetCropBtn" class="btn btn-ghost btn-xs">全图</button>
+                  <button type="button" id="clearImageBtn" class="btn btn-ghost btn-xs">换图</button>
+                </div>
+              </div>
+              <div class="canvas-wrap">
+                <canvas id="cropCanvas"></canvas>
+              </div>
+              <div class="cropper-tip">提示：可拖动边框或重新框选单一分镜格，提高内页搜本命中率</div>
+            </div>
+
+            <!-- Upstream Engine Selector -->
+            <div class="engine-selector-card">
+              <div class="section-label-row">
+                <span class="section-label">并发识图引擎</span>
+                <span class="section-sub">点击切换开关</span>
+              </div>
+              <div class="engine-pills" id="enginePills">
+                <button type="button" class="engine-pill active" data-engine="yandex">
+                  <span class="engine-dot"></span>
+                  <span class="engine-name">Yandex</span>
+                  <span class="engine-meta" data-meta="yandex"></span>
+                </button>
+                <button type="button" class="engine-pill active" data-engine="ocr">
+                  <span class="engine-dot"></span>
+                  <span class="engine-name">本地 OCR</span>
+                  <span class="engine-meta" data-meta="ocr"></span>
+                </button>
+                <button type="button" class="engine-pill active" data-engine="saucenao">
+                  <span class="engine-dot"></span>
+                  <span class="engine-name">SauceNAO</span>
+                  <span class="engine-meta" data-meta="saucenao"></span>
+                </button>
+                <button type="button" class="engine-pill active" data-engine="ehentai">
+                  <span class="engine-dot"></span>
+                  <span class="engine-name">E-Hentai</span>
+                  <span class="engine-meta" data-meta="ehentai"></span>
+                </button>
+                <button type="button" class="engine-pill active" data-engine="ascii2d">
+                  <span class="engine-dot"></span>
+                  <span class="engine-name">ASCII2D</span>
+                  <span class="engine-meta" data-meta="ascii2d"></span>
+                </button>
+                <button type="button" class="engine-pill active" data-engine="iqdb">
+                  <span class="engine-dot"></span>
+                  <span class="engine-name">IQDB</span>
+                  <span class="engine-meta" data-meta="iqdb"></span>
+                </button>
+              </div>
+            </div>
+
+            <!-- Primary CTA -->
+            <button type="button" id="startSearchBtn" class="btn btn-primary btn-search" disabled>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" class="icon-sm">
+                <circle cx="11" cy="11" r="7"/>
+                <path d="m21 21-4.3-4.3"/>
+              </svg>
+              <span id="startSearchLabel">开始识图并反查禁漫</span>
+              <span class="cta-shortcut">Ctrl+Enter</span>
+            </button>
+          </aside>
+
+          <!-- Right Column: Results Workspace -->
+          <section class="results-panel">
+            <!-- Top Stepper & Tabs -->
+            <header class="results-header">
+              <div class="pipeline-stepper" id="pipelineStepper">
+                <div class="step-item" data-step="upstream">
+                  <span class="step-dot"></span>
+                  <span>1. 并发识图</span>
+                </div>
+                <span class="step-sep">›</span>
+                <div class="step-item" data-step="clues">
+                  <span class="step-dot"></span>
+                  <span>2. 线索提取</span>
+                </div>
+                <span class="step-sep">›</span>
+                <div class="step-item" data-step="jm">
+                  <span class="step-dot"></span>
+                  <span>3. 禁漫反查</span>
+                </div>
+                <span id="pipelineStatusText" class="pipeline-status-text"></span>
+              </div>
+
+              <div class="view-tabs">
+                <button type="button" class="tab-btn active" data-tab="jm">
+                  禁漫匹配 <span id="jmCountPill" class="tab-count">0</span>
+                </button>
+                <button type="button" class="tab-btn" data-tab="upstream">
+                  外站原始结果 <span id="upstreamCountPill" class="tab-count">0</span>
+                </button>
+              </div>
+            </header>
+
+            <!-- Extracted Clues & Manual JM Query Strip -->
+            <div class="clues-bar">
+              <div class="manual-jm-box">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="icon-xs input-icon">
+                  <path d="M4 9h16M4 15h16M10 3 8 21M16 3l-2 18"/>
+                </svg>
+                <input id="manualJmInput" type="text" class="manual-jm-input" placeholder="输入或微调关键词 / 画师 / 车牌号直接搜禁漫..." />
+                <button type="button" id="manualJmBtn" class="btn btn-secondary btn-xs">站内搜索</button>
+              </div>
+              <div id="cluesChips" class="clues-chips hidden"></div>
+            </div>
+
+            <!-- Tab Content: JM Candidates -->
+            <div id="tab-jm" class="tab-pane active">
+              <div id="jmEmptyState" class="empty-workspace">
+                <div class="empty-hero-icon">
+                  <svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="1.6">
+                    <rect x="7" y="9" width="24" height="30" rx="4" opacity="0.5"/>
+                    <rect x="14" y="6" width="24" height="30" rx="4" fill="#121520"/>
+                    <circle cx="29" cy="24" r="8" stroke="#ff5c72" stroke-width="2.2"/>
+                    <path d="m35 30 6 6" stroke="#ff5c72" stroke-width="2.5" stroke-linecap="round"/>
+                  </svg>
+                </div>
+                <h2>把截图丢进来，自动找出对应禁漫车牌</h2>
+                <p>先并发询问 SauceNAO、E-Hentai、ASCII2D 与 IQDB，自动清洗日文/英文同人标题与繁简变体后，精准匹配禁漫站内漫画。</p>
+                <div class="empty-tips-grid">
+                  <div class="tip-card">
+                    <strong>1. 框选单格更准</strong>
+                    <span>整页多格漫画或手机长截图，框选其中清晰一格或点「自动去黑边」</span>
+                  </div>
+                  <div class="tip-card">
+                    <strong>2. 点击线索微调</strong>
+                    <span>若汉化组改名导致自动匹配偏差，可点击上方提取的画师或日文关键词一键重搜</span>
+                  </div>
+                  <div class="tip-card">
+                    <strong>3. 配好代理与 Key</strong>
+                    <span>右上角/左下角进入「设置」检查系统代理与可选 SauceNAO API Key</span>
+                  </div>
+                </div>
+              </div>
+
+              <div id="jmSkeletonGrid" class="jm-grid hidden"></div>
+              <div id="jmResultsGrid" class="jm-grid hidden"></div>
+            </div>
+
+            <!-- Tab Content: Upstream Raw Results -->
+            <div id="tab-upstream" class="tab-pane">
+              <div id="engineStatusStrip" class="engine-status-strip"></div>
+              <div class="upstream-filter-row" id="upstreamFilters">
+                <button type="button" class="filter-chip active" data-filter="all">全部引擎</button>
+                <button type="button" class="filter-chip" data-filter="yandex">Yandex</button>
+                <button type="button" class="filter-chip" data-filter="ocr">本地 OCR</button>
+                <button type="button" class="filter-chip" data-filter="saucenao">SauceNAO</button>
+                <button type="button" class="filter-chip" data-filter="ehentai">E-Hentai</button>
+                <button type="button" class="filter-chip" data-filter="ascii2d">ASCII2D</button>
+                <button type="button" class="filter-chip" data-filter="iqdb">IQDB</button>
+              </div>
+              <div id="upstreamList" class="upstream-list"></div>
+            </div>
+          </section>
+        </div>
+      </section>
+
+      <!-- VIEW: HISTORY -->
+      <section id="view-history" class="view">
+        <div class="subview-header">
+          <div>
+            <h2>搜索历史</h2>
+            <p class="subview-sub">记录每次识图快照与反查结果，点击即可还原完整匹配详情</p>
+          </div>
+          <button type="button" id="clearHistoryBtn" class="btn btn-danger btn-sm">清空全部历史</button>
+        </div>
+        <div id="historyGrid" class="history-grid"></div>
+      </section>
+
+      <!-- VIEW: FAVORITES -->
+      <section id="view-favorites" class="view">
+        <div class="subview-header">
+          <div>
+            <h2>车牌收藏夹</h2>
+            <p class="subview-sub">本地便携存储于 data/ 目录，随时复制车牌或打开网页</p>
+          </div>
+          <div class="fav-filter-wrap">
+            <input id="favFilterInput" type="text" class="text-input" placeholder="筛选收藏的标题、画师或车牌号..." />
+          </div>
+        </div>
+        <div id="favoritesGrid" class="jm-grid"></div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Settings Slide-over Drawer -->
+  <div id="settingsBackdrop" class="drawer-backdrop hidden"></div>
+  <aside id="settingsDrawer" class="settings-drawer hidden" aria-label="设置">
+    <div class="drawer-header">
+      <div>
+        <h2>设置与网络诊断</h2>
+        <p>配置保存在程序同级 data/config.json</p>
+      </div>
+      <button type="button" id="closeSettingsBtn" class="icon-btn" title="关闭">✕</button>
+    </div>
+
+    <div class="drawer-body">
+      <div class="setting-group">
+        <h3>网络代理</h3>
+        <label class="field-label">代理模式</label>
+        <select id="cfgProxyMode" class="select-input">
+          <option value="system">自动读取系统代理（推荐）</option>
+          <option value="custom">自定义代理地址</option>
+          <option value="direct">直连（不使用代理）</option>
+        </select>
+        <div id="detectedProxyHint" class="field-hint">系统代理检测中...</div>
+
+        <label class="field-label" style="margin-top:10px;">自定义代理地址</label>
+        <input id="cfgCustomProxy" type="text" class="text-input" placeholder="http://127.0.0.1:7890 或 socks5://127.0.0.1:10808" />
+
+        <label class="toggle-row" style="margin-top:10px;">
+          <span>禁漫站内接口也走上述代理</span>
+          <input id="cfgJmUseProxy" type="checkbox" />
+        </label>
+      </div>
+
+      <div class="setting-group">
+        <h3>上游识图凭据</h3>
+        <label class="field-label">SauceNAO API Key（选填，填后大幅提高额度）</label>
+        <input id="cfgSaucenaoKey" type="password" class="text-input" placeholder="可选：粘贴你的 SauceNAO API Key" />
+
+        <label class="field-label" style="margin-top:10px;">E-Hentai / ExHentai Cookie（选填）</label>
+        <textarea id="cfgEhentaiCookies" class="textarea-input" rows="3" placeholder="ipb_member_id=...; ipb_pass_hash=...; igneous=..."></textarea>
+
+        <label class="toggle-row" style="margin-top:8px;">
+          <span>使用 ExHentai (里站) 识图（需填写有效 Cookie）</span>
+          <input id="cfgUseExhentai" type="checkbox" />
+        </label>
+
+        <label class="toggle-row">
+          <span>ASCII2D 启用特征检索 (Bovw，更适合裁剪/黑白漫)</span>
+          <input id="cfgAscii2dBovw" type="checkbox" />
+        </label>
+      </div>
+
+      <div class="setting-group">
+        <h3>禁漫反查与输出格式</h3>
+        <label class="field-label">一键复制车牌号格式</label>
+        <select id="cfgCopyFormat" class="select-input">
+          <option value="digits">纯数字 (例如 422866)</option>
+          <option value="jm_prefix">带前缀 (例如 JM422866)</option>
+        </select>
+
+        <label class="field-label" style="margin-top:10px;">网页打开基址</label>
+        <input id="cfgJmWebBase" type="text" class="text-input" placeholder="https://18comic.vip" />
+
+        <label class="field-label" style="margin-top:10px;">自定义禁漫 API 域名（每行一个，留空则自动发现）</label>
+        <textarea id="cfgJmDomains" class="textarea-input" rows="2" placeholder="留空自动选择可用域名"></textarea>
+
+        <label class="field-label" style="margin-top:10px;">单引擎超时时间（秒）</label>
+        <input id="cfgTimeout" type="number" min="5" max="120" class="text-input" />
+      </div>
+
+      <div class="setting-group">
+        <div class="diag-header">
+          <h3>接口连通性测试</h3>
+          <button type="button" id="testConnBtn" class="btn btn-secondary btn-xs">立即测试</button>
+        </div>
+        <div id="diagResults" class="diag-results">
+          <div class="diag-placeholder">点击「立即测试」验证代理、禁漫接口及四大识图站连通性</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="drawer-footer">
+      <button type="button" id="saveSettingsBtn" class="btn btn-primary" style="width:100%;">保存设置</button>
+    </div>
+  </aside>
+
+  <!-- Image Lightbox Modal -->
+  <div id="lightboxModal" class="lightbox hidden">
+    <button type="button" id="closeLightboxBtn" class="lightbox-close" title="关闭 (Esc)">✕</button>
+    <img id="lightboxImg" src="" alt="预览大图" />
+  </div>
+
+  <!-- Toast Stack -->
+  <div id="toastContainer" class="toast-container"></div>
+
+  <script src="/js/api.js"></script>
+  <script src="/js/cropper.js"></script>
+  <script src="/js/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,175 @@
+"""Unit tests for doujinshi title parsing and JM clue extraction."""
+
+from app.engines.models import UpstreamHit
+from app.jm.clue_extractor import (
+    clean_yandex_segments,
+    clean_yandex_typed_segments,
+    extract_clues_from_hits,
+    split_dual_titles,
+    strip_doujin_brackets,
+)
+
+
+def test_strip_doujin_brackets_full_pattern():
+    raw = "(C103) [ExampleCircle (山田太郎)] 夏の夜の夢 | 夏夜之梦 [XX漢化組] [中国翻訳] [DL版] [無修正]"
+    circle, author, clean = strip_doujin_brackets(raw)
+    assert circle == "ExampleCircle"
+    assert author == "山田太郎"
+    assert clean == "夏の夜の夢 | 夏夜之梦"
+
+
+def test_strip_doujin_brackets_author_only_and_leading_tag():
+    raw = "[PixivAuthor] 【个人汉化】星空の約束 [Digital]"
+    circle, author, clean = strip_doujin_brackets(raw)
+    assert circle == ""
+    assert author == "PixivAuthor"
+    assert clean == "星空の約束"
+
+
+def test_split_dual_titles():
+    parts = split_dual_titles("秘密の放課後 | 秘密的放學後 [無修正]")
+    assert parts == ["秘密の放課後", "秘密的放學後"]
+
+
+def test_extract_clues_from_hits_variants_and_dedup():
+    hits = [
+        UpstreamHit(
+            engine="saucenao",
+            title="[CircleX (ArtistA)] 迷宮の少女 [Chinese] [DL版]",
+            title_jp="[CircleX (ArtistA)] 迷宮の少女 | 迷宫的少女 [中国翻訳]",
+            author="ArtistA",
+            circle="CircleX",
+            similarity=91.5,
+        ),
+        UpstreamHit(
+            engine="iqdb",
+            title="Danbooru 匹配 (Best match)",
+            similarity=88.0,
+        ),
+    ]
+    auto_queries, all_clues = extract_clues_from_hits(hits)
+    queries_text = [c.query for c in all_clues]
+
+    assert "迷宮の少女" in queries_text
+    assert "迷宫的少女" in queries_text
+    assert "迷宮的少女" in queries_text  # Traditional variant of 迷宫的少女
+    assert "ArtistA" in queries_text
+    assert "CircleX" in queries_text
+    assert all("Danbooru" not in q for q in queries_text)
+    assert len(auto_queries) <= 6
+    assert len({q.query.casefold() for q in all_clues}) == len(all_clues)
+
+
+def test_clean_yandex_segments_and_consensus_priority():
+    s1 = clean_yandex_segments("あ ん ぼ-る 義 妹 の 友 達 が 抜 い て く る - 日 语 版 同 ")
+    assert "あんぼーる" in s1
+    assert "義妹の友達が抜いてくる" in s1
+
+    typed = clean_yandex_typed_segments("あ ん ぼ-る 義 妹 の 友 達 が 抜 い て く る")
+    assert ("あんぼーる", "author") in typed
+    assert ("義妹の友達が抜いてくる", "title") in typed
+
+    hits = [
+        UpstreamHit(
+            engine="yandex",
+            title="あ ん ぼ-る 義 妹 の 友 達 が 抜 い て く る - 日 语 版 同 ",
+            url="https://site-a.example/1",
+        ),
+        UpstreamHit(
+            engine="yandex",
+            title="義 妹 の 友 達 が 抜 い て く る Hentai あ ん ぼ-る",
+            url="https://site-b.example/2",
+        ),
+        UpstreamHit(
+            engine="saucenao",
+            title="Unrelated Low Confidence Guess",
+            similarity=44.0,
+        ),
+    ]
+    auto_queries, all_clues = extract_clues_from_hits(hits)
+    top_queries = [c.query for c in auto_queries]
+    assert "義妹の友達が抜いてくる" in top_queries
+    assert "あんぼーる" in top_queries
+    assert any(c.query == "あんぼーる" and c.kind == "author" for c in all_clues)
+    assert all("Unrelated Low Confidence Guess" != c.query for c in auto_queries)
+
+
+def test_yandex_rank_decay_and_distinct_domain_consensus():
+    # Top 2 hits from two distinct domains vs 3 mirror hits at rank 12..14
+    hits = [
+        UpstreamHit(engine="yandex", title="本命タイトル", url="https://a.com/1"),
+        UpstreamHit(engine="yandex", title="本命タイトル", url="https://b.com/2"),
+    ]
+    for i in range(10):
+        hits.append(UpstreamHit(engine="yandex", title=f"関係ない漫画{i}", url=f"https://filler{i}.com/{i}"))
+    # Rank 12..14 repeated mirror noise
+    for i in range(3):
+        hits.append(UpstreamHit(engine="yandex", title="末尾の誤検出タイトル", url=f"https://tail{i}.com/{i}"))
+
+    auto_queries, _ = extract_clues_from_hits(hits)
+    queries = [c.query for c in auto_queries]
+    assert queries[0] == "本命タイトル"
+    assert "末尾の誤検出タイトル" not in queries
+
+
+def test_yandex_aggregator_noise_rejected_and_ocr_clues_preserved():
+    hits = [
+        UpstreamHit(
+            engine="yandex",
+            title='Chapter 98 Gift "Mugen Gacha" de Level 9999 - Online Manhwa, Manga and Webtoons for Free at ToonFreak',
+            url="https://toonfreak.net/1",
+        ),
+        UpstreamHit(
+            engine="yandex",
+            title="漫 蛙 漫 画-ManWa 腐 宅 漫 画 网-最 新 最 狂 最 火 的 漫 画 网",
+            url="https://manwa.me/1",
+        ),
+        UpstreamHit(
+            engine="ocr",
+            title="神聖騎士狄安娜的墮落",
+            author="い〜どぅ〜",
+            similarity=92.0,
+        ),
+        UpstreamHit(
+            engine="ocr",
+            title="神聖騎士 狄安娜",
+            similarity=80.0,
+        ),
+    ]
+    auto_queries, all_clues = extract_clues_from_hits(hits)
+    auto_text = [c.query for c in auto_queries]
+    all_text = [c.query for c in all_clues]
+
+    for bad in ("and Webtoons for", "at ToonFreak", "Manhwa", "漫蛙漫画-ManWa 腐宅漫画网-最新最狂最火的"):
+        assert bad not in all_text
+
+    assert "神聖騎士狄安娜的墮落" in auto_text or "神聖騎士 狄安娜" in auto_text
+    assert any(c.source_engine == "ocr" for c in auto_queries)
+
+
+def test_single_domain_yandex_sc_tc_no_double_slot_and_ocr_priority():
+    hits = [
+        UpstreamHit(engine="yandex", title="Completely Different A", url="https://a1.example/1"),
+        UpstreamHit(engine="yandex", title="Completely Different A", url="https://a2.example/1"),
+        UpstreamHit(engine="yandex", title="Completely Different B", url="https://b1.example/2"),
+        UpstreamHit(
+            engine="yandex",
+            title="Pixiv f-m-e-p (40082636) 轨 迹 系 列 #29 Chinese AI Generated",
+            url="https://manwa.me/book/123",
+        ),
+        UpstreamHit(engine="ocr", title="神聖士狄安娜", similarity=78.0),
+        UpstreamHit(engine="ocr", title="狄安娜", similarity=78.0),
+        UpstreamHit(engine="ocr", title="神聖畸士", similarity=78.0),
+    ]
+    auto_queries, _ = extract_clues_from_hits(hits)
+    auto_text = [c.query for c in auto_queries]
+
+    fmep_variants = [q for q in auto_text if "轨迹系列" in q or "軌跡系列" in q]
+    assert len(fmep_variants) <= 1
+
+    ocr_queries = [c.query for c in auto_queries if c.source_engine == "ocr"]
+    assert "神聖士狄安娜" in ocr_queries
+    assert "狄安娜" in ocr_queries
+
+
+

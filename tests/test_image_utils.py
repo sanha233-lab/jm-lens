@@ -1,0 +1,103 @@
+"""Unit tests for image preprocessing, cropping, and URL safety."""
+
+import io
+
+from PIL import Image, ImageDraw
+
+from app.image_utils import (
+    auto_trim_borders,
+    compute_visual_signature,
+    crop_normalized,
+    is_safe_public_http_url,
+    load_image_from_bytes,
+    prepare_search_image,
+    visual_similarity,
+)
+
+
+def _make_bordered_png() -> bytes:
+    img = Image.new("RGB", (400, 500), (8, 8, 8))
+    draw = ImageDraw.Draw(img)
+    # Inner colorful panel at x=[60..340], y=[90..410]
+    for y in range(90, 410, 16):
+        color = (220, 90, 120) if (y // 16) % 2 == 0 else (60, 130, 210)
+        draw.rectangle([60, y, 340, min(410, y + 14)], fill=color)
+    draw.ellipse([120, 150, 280, 330], fill=(245, 220, 140), outline=(20, 20, 20), width=4)
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def test_load_rgba_and_crop_normalized():
+    rgba = Image.new("RGBA", (200, 100), (255, 0, 0, 128))
+    buf = io.BytesIO()
+    rgba.save(buf, format="PNG")
+    loaded = load_image_from_bytes(buf.getvalue())
+    assert loaded.mode == "RGB"
+    assert loaded.size == (200, 100)
+
+    cropped = crop_normalized(loaded, 0.25, 0.2, 0.5, 0.5)
+    assert cropped.size == (100, 50)
+
+
+def test_auto_trim_borders_removes_solid_margins():
+    raw = _make_bordered_png()
+    img = load_image_from_bytes(raw)
+    trimmed, box = auto_trim_borders(img)
+    assert box["trimmed"] is True
+    assert trimmed.size[0] < 320
+    assert trimmed.size[1] < 380
+    assert trimmed.size[0] >= 250
+    assert trimmed.size[1] >= 290
+
+
+def test_auto_trim_keeps_full_artwork_unbordered():
+    art = Image.new("RGB", (300, 300), (240, 240, 240))
+    draw = ImageDraw.Draw(art)
+    for x in range(0, 300, 20):
+        draw.line([(x, 0), (300 - x, 300)], fill=(30, 30, 40), width=3)
+    trimmed, box = auto_trim_borders(art)
+    assert box["trimmed"] is False
+    assert trimmed.size == (300, 300)
+
+
+def test_prepare_search_image_resizes_large_inputs():
+    big = Image.new("RGB", (3200, 2400), (100, 150, 200))
+    jpeg_bytes = prepare_search_image(big, max_side=1600)
+    out = Image.open(io.BytesIO(jpeg_bytes))
+    assert max(out.size) == 1600
+    assert len(jpeg_bytes) < 1_900_000
+
+
+def test_is_safe_public_http_url_blocks_private_hosts():
+    assert is_safe_public_http_url("https://saucenao.com/images/sample.jpg") is True
+    assert is_safe_public_http_url("http://127.0.0.1:8080/secret") is False
+    assert is_safe_public_http_url("http://localhost/admin") is False
+    assert is_safe_public_http_url("http://192.168.1.10/a.jpg") is False
+    assert is_safe_public_http_url("file:///C:/Windows/System32") is False
+
+
+def test_visual_signature_similarity_distinguishes_images():
+    img_a = Image.new("RGB", (240, 320), (20, 30, 50))
+    da = ImageDraw.Draw(img_a)
+    da.rectangle([20, 30, 220, 140], fill=(240, 80, 100))
+    da.ellipse([60, 160, 180, 280], fill=(250, 220, 90))
+
+    # Recompressed JPEG copy of img_a
+    buf = io.BytesIO()
+    img_a.save(buf, format="JPEG", quality=75)
+    img_a_recomp = Image.open(io.BytesIO(buf.getvalue()))
+
+    # Very different image
+    img_b = Image.new("RGB", (240, 320), (240, 240, 240))
+    db = ImageDraw.Draw(img_b)
+    db.rectangle([0, 0, 120, 320], fill=(10, 10, 10))
+    db.line([(0, 320), (240, 0)], fill=(30, 180, 90), width=12)
+
+    sig_a = compute_visual_signature(img_a)
+    sig_a2 = compute_visual_signature(img_a_recomp)
+    sig_b = compute_visual_signature(img_b)
+
+    assert visual_similarity(sig_a, sig_a2) >= 90.0
+    assert visual_similarity(sig_a, sig_b) < 65.0
+

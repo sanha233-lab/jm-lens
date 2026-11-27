@@ -1,0 +1,632 @@
+"""FastAPI backend for JM Lens reverse image search and JMComic matching."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+import time
+import uuid
+import webbrowser
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import httpx
+from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from app.config import AppConfig, ConfigManager, detect_system_proxy
+from app.engines.models import EngineResult, ExtractedClue, JmCandidate, SearchPayload
+from app.engines.orchestrator import ENGINE_ORDER, run_upstream_engines
+from app.image_utils import (
+    DEFAULT_USER_AGENT,
+    auto_trim_borders,
+    compute_visual_signature,
+    crop_normalized,
+    download_image_url,
+    is_safe_public_http_url,
+    load_image_from_bytes,
+    prepare_search_image,
+    save_thumbnail,
+)
+from app.jm.client import JmClientWrapper
+from app.jm.clue_extractor import extract_clues_from_engine_results
+from app.jm.matcher import build_jm_web_url, match_clues_to_jm, rank_manual_jm_results
+from app.paths import get_thumbs_dir, get_web_dir
+from app.storage import StorageManager, utc_now_iso
+
+SAFE_THUMB_RE = re.compile(r"^[a-zA-Z0-9_.-]+\.(?:jpg|jpeg|png|webp)$")
+
+
+def _prune_proxy_cache(cache_dir: Path, max_entries: int = 300) -> None:
+    """Keep cached upstream thumbnails bounded by deleting oldest files."""
+    try:
+        bins = sorted(cache_dir.glob("*.bin"), key=lambda p: p.stat().st_mtime)
+        excess = len(bins) - max_entries
+        if excess <= 0:
+            return
+        for old_bin in bins[:excess]:
+            old_bin.unlink(missing_ok=True)
+            old_bin.with_suffix(".type").unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+@dataclass
+class SearchJob:
+    """Tracks live progress and SSE event replay for an asynchronous search pipeline."""
+
+    job_id: str
+    events: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
+    subscribers: list[asyncio.Queue[tuple[str, dict[str, Any]] | None]] = field(default_factory=list)
+    done: bool = False
+    payload: SearchPayload | None = None
+
+    def emit(self, event_name: str, data: dict[str, Any]) -> None:
+        item = (event_name, data)
+        self.events.append(item)
+        for q in self.subscribers:
+            q.put_nowait(item)
+
+    def finish(self) -> None:
+        self.done = True
+        for q in self.subscribers:
+            q.put_nowait(None)
+
+    def subscribe(self) -> tuple[list[tuple[str, dict[str, Any]]], asyncio.Queue[tuple[str, dict[str, Any]] | None], bool]:
+        q: asyncio.Queue[tuple[str, dict[str, Any]] | None] = asyncio.Queue()
+        snapshot = list(self.events)
+        done = self.done
+        if not done:
+            self.subscribers.append(q)
+        return snapshot, q, done
+
+
+class JmManualSearchRequest(BaseModel):
+    query: str = Field(..., min_length=1, max_length=200)
+    page: int = Field(default=1, ge=1, le=20)
+
+
+class FavoriteCreateRequest(BaseModel):
+    album_id: str = Field(..., min_length=1, max_length=32)
+    title: str = Field(..., min_length=1, max_length=500)
+    author: str = ""
+    category: str = ""
+    tags: list[str] = Field(default_factory=list)
+    note: str = ""
+
+
+class ExternalUrlRequest(BaseModel):
+    url: str = Field(..., min_length=5, max_length=2000)
+
+
+class ConfigUpdateRequest(BaseModel):
+    proxy_mode: str | None = None
+    custom_proxy: str | None = None
+    engines: dict[str, bool] | None = None
+    saucenao_api_key: str | None = None
+    ehentai_cookies: str | None = None
+    use_exhentai: bool | None = None
+    ascii2d_bovw: bool | None = None
+    jm_domains: list[str] | str | None = None
+    jm_use_proxy: bool | None = None
+    copy_format: str | None = None
+    jm_web_base: str | None = None
+    request_timeout: int | None = None
+
+
+def create_app(
+    config_manager: ConfigManager | None = None,
+    storage: StorageManager | None = None,
+    jm_client: JmClientWrapper | None = None,
+    thumbs_dir: Path | None = None,
+    web_dir: Path | None = None,
+    upstream_runner: Any = None,
+) -> FastAPI:
+    """Create and configure the FastAPI application instance."""
+    cfg_mgr = config_manager or ConfigManager()
+    resolved_thumbs = thumbs_dir or get_thumbs_dir()
+    resolved_thumbs.mkdir(parents=True, exist_ok=True)
+    store = storage or StorageManager(thumbs_dir=resolved_thumbs)
+    jm = jm_client or JmClientWrapper(thumbs_dir=resolved_thumbs)
+    resolved_web = web_dir or get_web_dir()
+    run_engines = upstream_runner or run_upstream_engines
+
+    app = FastAPI(title="JM Lens", version="1.0.0")
+    jobs: dict[str, SearchJob] = {}
+    proxy_img_cache_dir = resolved_thumbs / "proxy_cache"
+    proxy_img_cache_dir.mkdir(parents=True, exist_ok=True)
+
+    app.state.config_manager = cfg_mgr
+    app.state.storage = store
+    app.state.jm_client = jm
+    app.state.jobs = jobs
+
+    def _prune_jobs() -> None:
+        if len(jobs) <= 30:
+            return
+        finished_ids = [jid for jid, job in jobs.items() if job.done]
+        for jid in finished_ids[: max(0, len(jobs) - 25)]:
+            jobs.pop(jid, None)
+
+    @app.get("/api/health")
+    async def health() -> dict[str, Any]:
+        cfg = cfg_mgr.load()
+        return {
+            "status": "ok",
+            "version": "1.0.0",
+            "effective_proxy": cfg.resolve_proxy(),
+            "detected_system_proxy": detect_system_proxy(),
+        }
+
+    @app.get("/api/config")
+    async def get_config() -> dict[str, Any]:
+        cfg = cfg_mgr.load()
+        data = cfg.model_dump()
+        data["effective_proxy"] = cfg.resolve_proxy()
+        data["detected_system_proxy"] = detect_system_proxy()
+        return data
+
+    @app.put("/api/config")
+    async def update_config(body: ConfigUpdateRequest) -> dict[str, Any]:
+        patch = body.model_dump(exclude_none=True)
+        cfg = cfg_mgr.update(patch)
+        data = cfg.model_dump()
+        data["effective_proxy"] = cfg.resolve_proxy()
+        data["detected_system_proxy"] = detect_system_proxy()
+        return data
+
+    @app.post("/api/test-connection")
+    async def test_connection() -> dict[str, Any]:
+        cfg = cfg_mgr.load()
+        proxy = cfg.resolve_proxy()
+        timeout = min(12, cfg.request_timeout)
+
+        async def _probe_http(name: str, url: str) -> dict[str, Any]:
+            t0 = time.perf_counter()
+            try:
+                async with httpx.AsyncClient(
+                    proxy=proxy,
+                    timeout=timeout,
+                    follow_redirects=True,
+                    headers={"User-Agent": DEFAULT_USER_AGENT},
+                ) as client:
+                    resp = await client.get(url)
+                ms = int((time.perf_counter() - t0) * 1000)
+                ok = resp.status_code < 400
+                msg = f"HTTP {resp.status_code}"
+                if resp.status_code == 403 and "cloudflare" in resp.text.lower():
+                    msg = "HTTP 403 (Cloudflare 验证)"
+                return {"name": name, "ok": ok, "latency_ms": ms, "message": msg}
+            except Exception as exc:
+                ms = int((time.perf_counter() - t0) * 1000)
+                return {"name": name, "ok": False, "latency_ms": ms, "message": str(exc)[:140]}
+
+        eh_url = "https://exhentai.org" if (cfg.use_exhentai and cfg.ehentai_cookies.strip()) else "https://e-hentai.org"
+        jm_task = jm.test_connection(cfg)
+        probes = await asyncio.gather(
+            jm_task,
+            _probe_http("Yandex", "https://yandex.com/images/"),
+            _probe_http("SauceNAO", "https://saucenao.com"),
+            _probe_http("E-Hentai", eh_url),
+            _probe_http("ASCII2D", "https://ascii2d.net"),
+            _probe_http("IQDB", "https://iqdb.org"),
+        )
+        jm_res = probes[0]
+        return {
+            "effective_proxy": proxy,
+            "detected_system_proxy": detect_system_proxy(),
+            "services": [
+                {"name": "禁漫接口 (JM)", **jm_res},
+                *probes[1:],
+            ],
+        }
+
+    async def _load_input_image(
+        file: UploadFile | None,
+        image_url: str | None,
+        cfg: AppConfig,
+    ) -> tuple[bytes, str]:
+        if file is not None:
+            raw = await file.read()
+            if not raw:
+                raise HTTPException(status_code=400, detail="上传的图片文件为空")
+            label = file.filename or "本地图片"
+            return raw, label
+        if image_url and image_url.strip():
+            raw = await download_image_url(
+                image_url.strip(),
+                proxy=cfg.resolve_proxy(),
+                timeout=cfg.request_timeout,
+            )
+            return raw, image_url.strip()[:80]
+        raise HTTPException(status_code=400, detail="请提供图片文件或图片链接")
+
+    @app.post("/api/preview-preprocess")
+    async def preview_preprocess(
+        file: UploadFile | None = File(default=None),
+        image_url: str | None = Form(default=None),
+        auto_trim: bool = Form(default=True),
+    ) -> dict[str, Any]:
+        cfg = cfg_mgr.load()
+        try:
+            raw, _ = await _load_input_image(file, image_url, cfg)
+            img = load_image_from_bytes(raw)
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"图片解析失败: {exc}") from exc
+
+        w, h = img.size
+        crop_info = {"x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0, "trimmed": False}
+        if auto_trim:
+            _, crop_info = auto_trim_borders(img)
+        return {"width": w, "height": h, "crop": crop_info}
+
+    @app.post("/api/search")
+    async def start_search(
+        file: UploadFile | None = File(default=None),
+        image_url: str | None = Form(default=None),
+        crop_x: float | None = Form(default=None),
+        crop_y: float | None = Form(default=None),
+        crop_w: float | None = Form(default=None),
+        crop_h: float | None = Form(default=None),
+        auto_trim: bool = Form(default=False),
+        engines_json: str | None = Form(default=None),
+        source_label: str | None = Form(default=None),
+    ) -> dict[str, Any]:
+        cfg = cfg_mgr.load()
+        try:
+            raw, inferred_label = await _load_input_image(file, image_url, cfg)
+            img = load_image_from_bytes(raw)
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"读取图片失败: {exc}") from exc
+
+        crop_box: dict[str, Any] | None = None
+        if None not in (crop_x, crop_y, crop_w, crop_h):
+            img = crop_normalized(img, crop_x, crop_y, crop_w, crop_h)  # type: ignore[arg-type]
+            crop_box = {
+                "x": round(float(crop_x), 4),  # type: ignore[arg-type]
+                "y": round(float(crop_y), 4),  # type: ignore[arg-type]
+                "w": round(float(crop_w), 4),  # type: ignore[arg-type]
+                "h": round(float(crop_h), 4),  # type: ignore[arg-type]
+                "trimmed": False,
+            }
+        elif auto_trim:
+            img, crop_box = auto_trim_borders(img)
+
+        enabled_engines = dict(cfg.engines)
+        if engines_json:
+            try:
+                override = json.loads(engines_json)
+                if isinstance(override, dict):
+                    for k in ENGINE_ORDER:
+                        if k in override:
+                            enabled_engines[k] = bool(override[k])
+            except Exception:
+                pass
+
+        if not any(enabled_engines.values()):
+            raise HTTPException(status_code=400, detail="请至少启用一个识图引擎")
+
+        search_bytes = prepare_search_image(img)
+        ocr_bytes = prepare_search_image(img, max_side=2800, quality=92) if enabled_engines.get("ocr") else None
+        query_sig = compute_visual_signature(img)
+        job_id = uuid.uuid4().hex[:12]
+        thumb_filename = f"query_{job_id}.jpg"
+        save_thumbnail(img, resolved_thumbs / thumb_filename)
+
+        _prune_jobs()
+        job = SearchJob(job_id=job_id)
+        jobs[job_id] = job
+        final_label = (source_label or inferred_label or "截图搜索")[:100]
+
+        async def _pipeline() -> None:
+            try:
+                job.emit("stage", {"stage": "upstream", "message": "正在并发查询外站识图引擎..."})
+
+                async def _on_engine(res: EngineResult) -> None:
+                    job.emit("engine_done", res.model_dump())
+
+                if run_engines is run_upstream_engines:
+                    engine_results = await run_engines(
+                        search_bytes,
+                        cfg,
+                        enabled_engines=enabled_engines,
+                        on_engine_done=_on_engine,
+                        ocr_image_bytes=ocr_bytes,
+                    )
+                else:
+                    engine_results = await run_engines(
+                        search_bytes,
+                        cfg,
+                        enabled_engines=enabled_engines,
+                        on_engine_done=_on_engine,
+                    )
+
+                job.emit("stage", {"stage": "clues", "message": "正在提炼核心书名、画师与繁简线索..."})
+                auto_queries, all_clues = extract_clues_from_engine_results(engine_results)
+                job.emit(
+                    "clues_ready",
+                    {
+                        "auto_queries": [c.model_dump() for c in auto_queries],
+                        "clues": [c.model_dump() for c in all_clues],
+                    },
+                )
+
+                all_hits = [hit for res in engine_results if res.status == "ok" for hit in res.hits]
+                jm_candidates: list[JmCandidate] = []
+                if auto_queries:
+                    job.emit("stage", {"stage": "jm", "message": f"正在使用 {len(auto_queries)} 组线索反查禁漫站内..."})
+                    fav_ids = store.favorite_ids()
+                    jm_candidates = await match_clues_to_jm(
+                        auto_queries=auto_queries,
+                        all_clues=all_clues,
+                        hits=all_hits,
+                        jm_client=jm,
+                        cfg=cfg,
+                        favorite_ids=fav_ids,
+                        query_image_sig=query_sig,
+                    )
+                else:
+                    job.emit("stage", {"stage": "jm", "message": "未提取到可用标题或画师线索，跳过站内反查"})
+
+                job.emit("jm_done", {"candidates": [c.model_dump() for c in jm_candidates]})
+
+                created_at = utc_now_iso()
+                payload = SearchPayload(
+                    job_id=job_id,
+                    history_id=job_id,
+                    created_at=created_at,
+                    thumb_path=thumb_filename,
+                    source_label=final_label,
+                    crop=crop_box,
+                    engine_results=engine_results,
+                    clues=all_clues,
+                    jm_candidates=jm_candidates,
+                )
+                top_cand = jm_candidates[0] if jm_candidates else None
+                store.save_history(
+                    history_id=job_id,
+                    thumb_filename=thumb_filename,
+                    source_label=final_label,
+                    crop_info=crop_box,
+                    top_jm_id=top_cand.album_id if top_cand else None,
+                    top_jm_title=top_cand.title if top_cand else None,
+                    jm_count=len(jm_candidates),
+                    upstream_count=len(all_hits),
+                    payload=payload.model_dump(),
+                    created_at=created_at,
+                )
+                job.payload = payload
+                job.emit("complete", payload.model_dump())
+            except Exception as exc:
+                job.emit("error", {"message": f"搜索流程异常: {exc}"})
+            finally:
+                job.finish()
+
+        asyncio.create_task(_pipeline())
+        return {
+            "job_id": job_id,
+            "thumb_url": f"/api/thumb/{thumb_filename}",
+            "width": img.size[0],
+            "height": img.size[1],
+        }
+
+    @app.get("/api/search/stream/{job_id}")
+    async def stream_search(job_id: str) -> StreamingResponse:
+        job = jobs.get(job_id)
+        if not job:
+            raise HTTPException(status_code=404, detail="搜索任务不存在或已过期")
+
+        async def _event_generator():
+            snapshot, q, done = job.subscribe()
+            try:
+                for event_name, data in snapshot:
+                    yield f"event: {event_name}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+                if done:
+                    return
+                while True:
+                    item = await q.get()
+                    if item is None:
+                        break
+                    event_name, data = item
+                    yield f"event: {event_name}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+            finally:
+                if q in job.subscribers:
+                    job.subscribers.remove(q)
+
+        return StreamingResponse(
+            _event_generator(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            },
+        )
+
+    @app.post("/api/jm/search")
+    async def manual_jm_search(body: JmManualSearchRequest) -> dict[str, Any]:
+        cfg = cfg_mgr.load()
+        q = body.query.strip()
+        try:
+            raw_items = await asyncio.wait_for(
+                jm.search(q, cfg, page=body.page),
+                timeout=max(12, cfg.request_timeout),
+            )
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"禁漫站内搜索失败: {exc}") from exc
+
+        candidates = rank_manual_jm_results(q, raw_items, cfg, favorite_ids=store.favorite_ids())
+        return {"query": q, "candidates": [c.model_dump() for c in candidates]}
+
+    @app.get("/api/jm/cover/{album_id}")
+    async def get_jm_cover(album_id: str) -> FileResponse:
+        if not album_id.isdigit():
+            raise HTTPException(status_code=400, detail="无效的禁漫车牌号")
+        cfg = cfg_mgr.load()
+        try:
+            cover_path = await jm.get_cover_path(album_id, cfg)
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"获取封面失败: {exc}") from exc
+        return FileResponse(
+            cover_path,
+            media_type="image/jpeg",
+            headers={"Cache-Control": "public, max-age=86400"},
+        )
+
+    @app.get("/api/proxy/image")
+    async def proxy_image(url: str = Query(..., min_length=8, max_length=2000)) -> Response:
+        clean_url = url.strip()
+        if not is_safe_public_http_url(clean_url):
+            raise HTTPException(status_code=400, detail="不允许代理本地或非 HTTP(S) 地址")
+
+        cache_key = uuid.uuid5(uuid.NAMESPACE_URL, clean_url).hex
+        cache_file = proxy_img_cache_dir / f"{cache_key}.bin"
+        meta_file = proxy_img_cache_dir / f"{cache_key}.type"
+        if cache_file.is_file() and meta_file.is_file():
+            ctype = meta_file.read_text(encoding="utf-8").strip() or "image/jpeg"
+            return Response(
+                content=cache_file.read_bytes(),
+                media_type=ctype,
+                headers={"Cache-Control": "public, max-age=86400"},
+            )
+
+        cfg = cfg_mgr.load()
+        try:
+            raw = await download_image_url(
+                clean_url,
+                proxy=cfg.resolve_proxy(),
+                timeout=min(15, cfg.request_timeout),
+            )
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"代理图片获取失败: {exc}") from exc
+
+        ctype = "image/jpeg"
+        if raw[:8].startswith(b"\x89PNG"):
+            ctype = "image/png"
+        elif raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+            ctype = "image/webp"
+        elif raw[:6] in (b"GIF87a", b"GIF89a"):
+            ctype = "image/gif"
+
+        try:
+            cache_file.write_bytes(raw)
+            meta_file.write_text(ctype, encoding="utf-8")
+            _prune_proxy_cache(proxy_img_cache_dir, max_entries=300)
+        except OSError:
+            pass
+
+        return Response(
+            content=raw,
+            media_type=ctype,
+            headers={"Cache-Control": "public, max-age=86400"},
+        )
+
+    @app.get("/api/thumb/{filename}")
+    async def get_thumb(filename: str) -> FileResponse:
+        if not SAFE_THUMB_RE.match(filename):
+            raise HTTPException(status_code=400, detail="非法缩略图文件名")
+        base_dir = resolved_thumbs.resolve()
+        target = (base_dir / filename).resolve()
+        if target.parent != base_dir or not target.is_file():
+            raise HTTPException(status_code=404, detail="缩略图不存在")
+        return FileResponse(target, media_type="image/jpeg")
+
+    @app.get("/api/history")
+    async def list_history(limit: int = Query(default=60, ge=1, le=200)) -> dict[str, Any]:
+        return {"items": store.list_history(limit=limit)}
+
+    @app.get("/api/history/{history_id}")
+    async def get_history_detail(history_id: str) -> dict[str, Any]:
+        record = store.get_history(history_id)
+        if not record:
+            raise HTTPException(status_code=404, detail="历史记录不存在")
+        # Refresh favorite flags on stored JM candidates
+        fav_ids = store.favorite_ids()
+        payload = record.get("payload") or {}
+        for cand in payload.get("jm_candidates", []):
+            cand["is_favorite"] = str(cand.get("album_id", "")) in fav_ids
+        return record
+
+    @app.delete("/api/history/{history_id}")
+    async def delete_history_item(history_id: str) -> dict[str, Any]:
+        ok = store.delete_history(history_id)
+        if not ok:
+            raise HTTPException(status_code=404, detail="历史记录不存在")
+        return {"deleted": True}
+
+    @app.delete("/api/history")
+    async def clear_history_all() -> dict[str, Any]:
+        count = store.clear_history()
+        return {"deleted_count": count}
+
+    @app.get("/api/favorites")
+    async def list_favorites() -> dict[str, Any]:
+        cfg = cfg_mgr.load()
+        items = store.list_favorites()
+        for item in items:
+            aid = item["album_id"]
+            item["cover_url"] = f"/api/jm/cover/{aid}"
+            item["web_url"] = build_jm_web_url(aid, cfg)
+        return {"items": items}
+
+    @app.post("/api/favorites")
+    async def save_favorite(body: FavoriteCreateRequest) -> dict[str, Any]:
+        cfg = cfg_mgr.load()
+        aid = body.album_id.strip()
+        cover_local = f"jm_{aid}.jpg" if (resolved_thumbs / f"jm_{aid}.jpg").is_file() else ""
+        saved = store.upsert_favorite(
+            album_id=aid,
+            title=body.title.strip(),
+            author=body.author.strip(),
+            category=body.category.strip(),
+            tags=body.tags,
+            cover_local=cover_local,
+            note=body.note.strip(),
+        )
+        saved["cover_url"] = f"/api/jm/cover/{aid}"
+        saved["web_url"] = build_jm_web_url(aid, cfg)
+        return saved
+
+    @app.delete("/api/favorites/{album_id}")
+    async def delete_favorite(album_id: str) -> dict[str, Any]:
+        ok = store.delete_favorite(album_id)
+        if not ok:
+            raise HTTPException(status_code=404, detail="收藏记录不存在")
+        return {"deleted": True}
+
+    @app.post("/api/open-external")
+    async def open_external(body: ExternalUrlRequest) -> dict[str, Any]:
+        url = body.url.strip()
+        if not url.startswith(("http://", "https://")):
+            raise HTTPException(status_code=400, detail="仅支持打开 HTTP/HTTPS 链接")
+        opened = webbrowser.open(url)
+        return {"opened": bool(opened), "url": url}
+
+    @app.exception_handler(Exception)
+    async def _unhandled_exc(_, exc: Exception) -> JSONResponse:
+        return JSONResponse(status_code=500, content={"detail": f"服务器内部错误: {exc}"})
+
+    if resolved_web.is_dir():
+        css_dir = resolved_web / "css"
+        js_dir = resolved_web / "js"
+        if css_dir.is_dir():
+            app.mount("/css", StaticFiles(directory=str(css_dir)), name="css")
+        if js_dir.is_dir():
+            app.mount("/js", StaticFiles(directory=str(js_dir)), name="js")
+
+        @app.get("/")
+        async def index_page() -> FileResponse:
+            index_file = resolved_web / "index.html"
+            if not index_file.is_file():
+                raise HTTPException(status_code=404, detail="前端页面缺失")
+            return FileResponse(index_file, media_type="text/html")
+
+    return app

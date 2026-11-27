@@ -1,0 +1,10 @@
+[project]
+name = "jm-lens"
+version = "1.0.0"
+description = "Windows desktop reverse-image-search tool for JMComic"
+readme = "README.md"
+requires-python = ">=3.12"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
