@@ -552,11 +552,11 @@ def classify_edition_label(title: str, tags: list[str] | None = None) -> tuple[s
     return (" · ".join(labels[:2]), weight)
 
 
-def normalize_work_group_key(title: str, author: str = "") -> str:
+def normalize_work_group_key(title: str) -> str:
     """Compute canonical simplified work key with doujin/translation brackets stripped."""
     cleaned = strip_all_brackets_for_compare(title)
-    cleaned = re.sub(r"(?:dl版|无修正|無修正|中国翻訳|中国翻译|ai汉化|完整版|第\d+话)", "", cleaned, flags=re.I)
     simp = to_simplified(cleaned).casefold()
+    simp = re.sub(r"(?:dl版|无修正|中国翻译|ai汉化|完整版|第\s*\d+\s*[话回章])", "", simp, flags=re.I)
     return re.sub(r"[\W_]+", "", simp)
 
 
@@ -595,11 +595,17 @@ def group_candidate_versions(candidates: list[JmCandidate]) -> list[JmCandidate]
                         album_id=alt.album_id,
                         title=alt.title,
                         author=alt.author,
+                        category=alt.category,
+                        tags=list(alt.tags),
                         page_count=alt.page_count,
                         score=alt.score,
+                        match_reasons=list(alt.match_reasons),
+                        matched_queries=list(alt.matched_queries),
                         edition_label=alt.edition_label,
                         cover_url=alt.cover_url,
                         web_url=alt.web_url,
+                        is_favorite=alt.is_favorite,
+                        is_fallback=alt.is_fallback,
                         page_match=alt.page_match,
                     )
                 )
@@ -611,7 +617,7 @@ def group_candidate_versions(candidates: list[JmCandidate]) -> list[JmCandidate]
             groups.append([cand])
             group_keys.append("")
             continue
-        wkey = normalize_work_group_key(cand.title, cand.author)
+        wkey = normalize_work_group_key(cand.title)
         placed = False
         if len(wkey) >= 4:
             for idx, existing_key in enumerate(group_keys):
@@ -649,11 +655,17 @@ def group_candidate_versions(candidates: list[JmCandidate]) -> list[JmCandidate]
                     album_id=sib.album_id,
                     title=sib.title,
                     author=sib.author,
+                    category=sib.category,
+                    tags=list(sib.tags),
                     page_count=sib.page_count,
                     score=sib.score,
+                    match_reasons=list(sib.match_reasons),
+                    matched_queries=list(sib.matched_queries),
                     edition_label=sib_label,
                     cover_url=sib.cover_url,
                     web_url=sib.web_url,
+                    is_favorite=sib.is_favorite,
+                    is_fallback=sib.is_fallback,
                     page_match=sib.page_match,
                 )
             )
@@ -662,16 +674,20 @@ def group_candidate_versions(candidates: list[JmCandidate]) -> list[JmCandidate]
         winner.alt_versions = alt_list
         primaries.append(winner)
 
-    primaries.sort(
-        key=lambda c: (
-            not (c.page_match is not None and c.page_match.verified),
-            -c.score,
-            c.is_fallback,
-            -len(c.matched_queries),
-            c.album_id,
-        )
-    )
+    primaries.sort(key=candidate_sort_key)
     return primaries
+
+
+def candidate_sort_key(cand: JmCandidate) -> tuple[bool, float, bool, int, str]:
+    """Canonical candidate ranking key: verified pages first, then score, then non-fallback."""
+    is_verified = cand.page_match is not None and cand.page_match.verified
+    return (
+        not is_verified,
+        -cand.score,
+        cand.is_fallback,
+        -len(cand.matched_queries),
+        cand.album_id,
+    )
 
 
 def rank_manual_jm_results(

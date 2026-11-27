@@ -113,3 +113,66 @@ def test_wd14_status_endpoint_available(tmp_path: Path, monkeypatch):
     body = r.json()
     assert body["installed"] is False
     assert body["model_id"] == "wd-vit-tagger-v3"
+
+
+def test_wd14_download_atomic_lock_prevents_concurrent_race(tmp_path: Path, monkeypatch):
+    import asyncio
+    import time as time_mod
+    import app.engines.wd_tagger as wt
+
+    monkeypatch.setattr(wt, "get_wd14_dir", lambda: tmp_path / "wd_dl_lock")
+    with wt._DL_LOCK:
+        wt._DL_STATE.update({"downloading": False, "progress_pct": 0.0, "downloaded_mb": 0.0, "total_mb": 0.0, "error": ""})
+
+    calls = 0
+
+    def fake_run_dl(cfg):
+        nonlocal calls
+        calls += 1
+        time_mod.sleep(0.15)
+        with wt._DL_LOCK:
+            wt._DL_STATE["downloading"] = False
+        return wt.get_wd14_status()
+
+    monkeypatch.setattr(wt, "_run_download_locked", fake_run_dl)
+
+    async def _run():
+        s1 = wt.start_wd14_download(AppConfig())
+        s2 = wt.start_wd14_download(AppConfig())
+        assert s1["downloading"] is True
+        assert s2["downloading"] is True
+        await asyncio.sleep(0.25)
+
+    asyncio.run(_run())
+    assert calls == 1
+
+
+def test_alt_version_preserves_metadata_and_strips_traditional_suffixes():
+    from app.engines.models import JmCandidate, PageMatchInfo
+    from app.jm.matcher import group_candidate_versions, normalize_work_group_key
+
+    assert normalize_work_group_key("作品标题 [AI漢化] 第1話") == normalize_work_group_key("作品標題 [ai汉化] 第1话")
+    c_cn = JmCandidate(
+        album_id="101",
+        title="[作者] 同一作品 [中國翻譯]",
+        author="作者",
+        tags=["漢化", "巨乳"],
+        match_reasons=["核心书名高度匹配"],
+        score=86.0,
+    )
+    c_raw = JmCandidate(
+        album_id="102",
+        title="[作者] 同一作品 [DL版]",
+        author="作者",
+        tags=["生肉"],
+        score=85.0,
+    )
+    grouped = group_candidate_versions([c_cn, c_raw])
+    assert grouped[0].album_id == "101"
+    grouped[0].alt_versions[0].page_match = PageMatchInfo(verified=True, method="visual", page_index=5, confidence=95.0)
+    grouped[0].alt_versions[0].score = 100.0
+    regrouped = group_candidate_versions(grouped)
+    assert regrouped[0].album_id == "102"
+    assert regrouped[0].alt_versions[0].album_id == "101"
+    assert regrouped[0].alt_versions[0].tags == ["漢化", "巨乳"]
+    assert regrouped[0].alt_versions[0].match_reasons == ["核心书名高度匹配"]

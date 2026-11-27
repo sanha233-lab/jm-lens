@@ -20,6 +20,7 @@ from app.engines.models import JmCandidate, PageMatchInfo
 from app.engines.ocr import ocr_image_text_lines
 from app.engines.vlm import verify_page_pair_with_vlm
 from app.jm.clue_extractor import to_simplified
+from app.jm.matcher import candidate_sort_key
 
 
 @dataclass
@@ -32,6 +33,29 @@ class QueryVisualFeatures:
     keypoints: Any
     descriptors: Any
     ocr_lines: list[str] = field(default_factory=list)
+
+
+@dataclass
+class _NearMiss:
+    """Candidate page retained briefly in RAM for OCR/VLM fallback verification."""
+
+    inliers: int
+    page_no: int
+    chapter_id: str
+    chapter_title: str
+    image: Image.Image
+
+
+def apply_page_match_to_candidate(cand: Any, info: PageMatchInfo) -> None:
+    """Update score, reasons, and verification payload uniformly when a page match is recorded."""
+    cand.page_match = info
+    if info.verified:
+        boost = 100.0 if info.method == "visual" and info.confidence >= 88.0 else 99.5
+        cand.score = max(cand.score, boost)
+        reason = f"内页实锤 · 第 {info.page_index} 页"
+        cand.match_reasons = [reason, *[r for r in cand.match_reasons if not r.startswith("内页实锤")]]
+        if hasattr(cand, "is_fallback"):
+            cand.is_fallback = False
 
 
 def _to_gray_resized(img: Image.Image, max_side: int) -> np.ndarray:
@@ -143,7 +167,7 @@ def match_query_to_page(
             good.append(pair[0])
 
     if len(good) < 12:
-        return False, len(good), 0.0
+        return False, 0, 0.0
 
     src_pts = np.float32([qfeat.keypoints[m.queryIdx].pt for m in good]).reshape(-1, 1, 2)
     dst_pts = np.float32([p_kp[m.trainIdx].pt for m in good]).reshape(-1, 1, 2)
@@ -153,7 +177,7 @@ def match_query_to_page(
 
     inliers = int(mask.ravel().sum())
     if not _is_valid_homography(H, qfeat.width, qfeat.height, pw, ph):
-        return False, min(inliers, 9), 0.0
+        return False, 0, 0.0
 
     inlier_ratio = inliers / float(len(good))
     verified = (inliers >= 18 and inlier_ratio >= 0.34) or (inliers >= 26 and inlier_ratio >= 0.22)
@@ -292,8 +316,8 @@ async def _collect_album_pages(
     if not chapters:
         return []
 
-    max_ch = 40 if mode == "full" else 16
-    if len(chapters) > max_ch:
+    if mode != "full" and len(chapters) > 16:
+        max_ch = 16
         sampled = list(chapters[:3])
         rest = chapters[3:]
         step_idx = np.linspace(0, len(rest) - 1, num=max_ch - 3, dtype=int)
@@ -350,12 +374,16 @@ async def verify_single_album(
     if not target_indices:
         return PageMatchInfo(verified=False, method="none", total_pages=total_pages, scanned_pages=len(seen)), pages
 
-    near_misses: list[tuple[int, int, str, str, Image.Image]] = []
+    near_misses: list[_NearMiss] = []
+    short_samples: list[_NearMiss] = []
     batch_size = 4
+
+    def _deadline_expired() -> bool:
+        return deadline is not None and time.monotonic() > deadline
 
     try:
         for start_i in range(0, len(target_indices), batch_size):
-            if deadline is not None and time.monotonic() > deadline:
+            if _deadline_expired():
                 break
             batch = target_indices[start_i : start_i + batch_size]
             fetched = await asyncio.gather(
@@ -372,9 +400,19 @@ async def verify_single_album(
                     continue
                 ch_id, ch_title, _ = pages[idx]
                 page_no = idx + 1
-                verified, inliers, conf = await asyncio.to_thread(match_query_to_page, qfeat, page_res)
+                try:
+                    verified, inliers, conf = await asyncio.wait_for(
+                        asyncio.to_thread(match_query_to_page, qfeat, page_res),
+                        timeout=12.0,
+                    )
+                except Exception:
+                    verified, inliers, conf = False, 0, 0.0
+
                 if verified:
-                    thumb_url = _save_match_thumbnail(page_res, thumbs_dir, job_id, album_id, page_no)
+                    thumb_url = await asyncio.wait_for(
+                        asyncio.to_thread(_save_match_thumbnail, page_res, thumbs_dir, job_id, album_id, page_no),
+                        timeout=8.0,
+                    )
                     note = f"{ch_title} · 第 {page_no} 页" if (ch_title and len(pages) > 1 and ch_id != album_id) else f"第 {page_no} 页"
                     return (
                         PageMatchInfo(
@@ -393,60 +431,79 @@ async def verify_single_album(
                     )
 
                 if inliers >= 10:
-                    near_misses.append((inliers, page_no, ch_id, ch_title, page_res))
-                    near_misses.sort(key=lambda item: -item[0])
+                    near_misses.append(_NearMiss(inliers, page_no, ch_id, ch_title, page_res))
+                    near_misses.sort(key=lambda item: -item.inliers)
                     near_misses = near_misses[:2]
+                elif qfeat.ocr_lines and len(pages) <= 8 and len(short_samples) < 3:
+                    short_samples.append(_NearMiss(inliers, page_no, ch_id, ch_title, page_res))
 
             if on_progress:
                 await on_progress(len(seen), total_pages, "scanning")
 
-        # OCR dialogue fallback on top near-miss or sampled pages
-        if qfeat.ocr_lines and (near_misses or len(pages) <= 8):
-            fallback_pool: list[tuple[int, int, str, str, Image.Image]] = list(near_misses)
-            for inl, page_no, ch_id, ch_title, p_img in fallback_pool:
-                ok_ocr, ocr_conf, ocr_note = await asyncio.to_thread(_check_ocr_line_overlap, qfeat.ocr_lines, p_img)
+        # OCR dialogue fallback (only while within budget)
+        ocr_pool = near_misses or (short_samples if len(pages) <= 8 else [])
+        if qfeat.ocr_lines and ocr_pool and not _deadline_expired():
+            for cand_page in ocr_pool:
+                if _deadline_expired():
+                    break
+                try:
+                    ok_ocr, ocr_conf, ocr_note = await asyncio.wait_for(
+                        asyncio.to_thread(_check_ocr_line_overlap, qfeat.ocr_lines, cand_page.image),
+                        timeout=12.0,
+                    )
+                except Exception:
+                    ok_ocr, ocr_conf, ocr_note = False, 0.0, ""
                 if ok_ocr:
-                    thumb_url = _save_match_thumbnail(p_img, thumbs_dir, job_id, album_id, page_no)
+                    thumb_url = await asyncio.wait_for(
+                        asyncio.to_thread(_save_match_thumbnail, cand_page.image, thumbs_dir, job_id, album_id, cand_page.page_no),
+                        timeout=8.0,
+                    )
                     return (
                         PageMatchInfo(
                             verified=True,
                             method="ocr",
-                            chapter_id=ch_id,
-                            page_index=page_no,
+                            chapter_id=cand_page.chapter_id,
+                            page_index=cand_page.page_no,
                             total_pages=total_pages,
                             scanned_pages=len(seen),
-                            inliers=inl,
+                            inliers=cand_page.inliers,
                             confidence=ocr_conf,
                             match_thumb_url=thumb_url,
-                            note=f"第 {page_no} 页 · {ocr_note}",
+                            note=f"第 {cand_page.page_no} 页 · {ocr_note}",
                         ),
                         pages,
                     )
 
         # VLM side-by-side fallback when key configured and geometry had a plausible near-miss
-        if cfg.vlm_api_key.strip() and near_misses:
-            inl, page_no, ch_id, ch_title, p_img = near_misses[0]
-            comp_bytes = _make_side_by_side_bytes(query_img, p_img)
+        if cfg.vlm_api_key.strip() and near_misses and not _deadline_expired():
+            cand_page = near_misses[0]
+            comp_bytes = await asyncio.wait_for(
+                asyncio.to_thread(_make_side_by_side_bytes, query_img, cand_page.image),
+                timeout=8.0,
+            )
             ok_vlm, vlm_conf, vlm_reason = await verify_page_pair_with_vlm(comp_bytes, cfg)
             if ok_vlm:
-                thumb_url = _save_match_thumbnail(p_img, thumbs_dir, job_id, album_id, page_no)
+                thumb_url = await asyncio.wait_for(
+                    asyncio.to_thread(_save_match_thumbnail, cand_page.image, thumbs_dir, job_id, album_id, cand_page.page_no),
+                    timeout=8.0,
+                )
                 return (
                     PageMatchInfo(
                         verified=True,
                         method="vlm",
-                        chapter_id=ch_id,
-                        page_index=page_no,
+                        chapter_id=cand_page.chapter_id,
+                        page_index=cand_page.page_no,
                         total_pages=total_pages,
                         scanned_pages=len(seen),
-                        inliers=inl,
+                        inliers=cand_page.inliers,
                         confidence=vlm_conf,
                         match_thumb_url=thumb_url,
-                        note=f"第 {page_no} 页 · {vlm_reason or 'VLM对比确认'}",
+                        note=f"第 {cand_page.page_no} 页 · {vlm_reason or 'VLM对比确认'}",
                     ),
                     pages,
                 )
 
-        best_inl = near_misses[0][0] if near_misses else 0
+        best_inl = near_misses[0].inliers if near_misses else 0
         return (
             PageMatchInfo(
                 verified=False,
@@ -460,6 +517,7 @@ async def verify_single_album(
         )
     finally:
         near_misses.clear()
+        short_samples.clear()
 
 
 async def verify_candidates_pages(
@@ -476,7 +534,10 @@ async def verify_candidates_pages(
     if not candidates or not hasattr(jm_client, "fetch_page_image"):
         return candidates
 
-    qfeat = await asyncio.to_thread(prepare_query_features, query_img, query_ocr_lines)
+    qfeat = await asyncio.wait_for(
+        asyncio.to_thread(prepare_query_features, query_img, query_ocr_lines),
+        timeout=12.0,
+    )
     top_n = max(1, min(int(cfg.page_verify_top_n), len(candidates)))
     targets = [c for c in candidates if not c.is_fallback][:top_n]
     if not targets:
@@ -512,13 +573,7 @@ async def verify_candidates_pages(
             on_progress=_prog,
         )
         pages_cache[aid] = pages
-        cand.page_match = info
-        if info.verified:
-            boost = 100.0 if info.method == "visual" and info.confidence >= 88.0 else 99.5
-            cand.score = max(cand.score, boost)
-            reason = f"内页实锤 · 第 {info.page_index} 页"
-            cand.match_reasons = [reason, *[r for r in cand.match_reasons if not r.startswith("内页实锤")]]
-            cand.is_fallback = False
+        apply_page_match_to_candidate(cand, info)
         if on_progress:
             await on_progress(
                 {
@@ -538,15 +593,14 @@ async def verify_candidates_pages(
         info = await _verify_one(cand, pass_num=1)
         if info.verified and info.method == "visual":
             visual_hits += 1
-            # Once a high-confidence visual hit is confirmed and we don't have another strong-tie candidate, stop early
             has_close_tie = idx + 1 < len(targets) and targets[idx + 1].score >= 80.0
             if visual_hits >= 2 or (info.confidence >= 90.0 and not has_close_tie):
                 break
 
-    # Pass 2 dense sampling on long albums (>45 pages) if Pass 1 confirmed nothing and budget allows
+    # Pass 2 dense sampling across ALL long albums (>45 pages) while budget remains
     any_verified = any(c.page_match and c.page_match.verified for c in targets)
-    if not any_verified and time.monotonic() + 8.0 < deadline:
-        long_targets = [c for c in targets if len(pages_cache.get(c.album_id, [])) > 45][:2]
+    if not any_verified and time.monotonic() + 5.0 < deadline:
+        long_targets = [c for c in targets if len(pages_cache.get(c.album_id, [])) > 45]
         for cand in long_targets:
             if time.monotonic() > deadline:
                 break
@@ -554,13 +608,5 @@ async def verify_candidates_pages(
             if info.verified:
                 break
 
-    candidates.sort(
-        key=lambda c: (
-            not (c.page_match is not None and c.page_match.verified),
-            -c.score,
-            c.is_fallback,
-            -len(c.matched_queries),
-            c.album_id,
-        )
-    )
+    candidates.sort(key=candidate_sort_key)
     return candidates

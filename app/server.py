@@ -51,6 +51,7 @@ from app.jm.matcher import (
 )
 from app.jm.metadata_bridge import resolve_cross_site_metadata
 from app.jm.page_verifier import (
+    apply_page_match_to_candidate,
     prepare_query_features,
     verify_candidates_pages,
     verify_single_album,
@@ -190,6 +191,18 @@ def create_app(
         finished_ids = [jid for jid, job in jobs.items() if job.done]
         for jid in finished_ids[: max(0, len(jobs) - 25)]:
             jobs.pop(jid, None)
+
+    def _resolve_safe_thumb_file(thumb_filename: str, must_exist: bool = True) -> Path | None:
+        clean = (thumb_filename or "").strip()
+        if not clean or not SAFE_THUMB_RE.match(clean):
+            return None
+        base_dir = resolved_thumbs.resolve()
+        target = (base_dir / clean).resolve()
+        if target.parent != base_dir:
+            return None
+        if must_exist and not target.is_file():
+            return None
+        return target
 
     @app.get("/api/health")
     async def health() -> dict[str, Any]:
@@ -751,6 +764,64 @@ def create_app(
         candidates = rank_manual_jm_results(q, raw_items, cfg, favorite_ids=store.favorite_ids())
         return {"query": q, "candidates": [c.model_dump() for c in candidates]}
 
+    def _load_verify_inputs_sync(
+        job_id: str,
+        thumb_filename: str,
+    ) -> tuple[bytes, list[str], dict[str, Any] | None]:
+        rec = store.get_history(job_id) if job_id else None
+        ocr_lines: list[str] = []
+        tname = (thumb_filename or "").strip()
+        if rec:
+            if not tname:
+                tname = str(rec.get("thumb_path") or "").strip()
+            payload = rec.get("payload") or {}
+            ocr_lines = [
+                str(c.get("query") or "")
+                for c in payload.get("clues", [])
+                if c.get("source_engine") == "ocr" and len(str(c.get("query") or "")) >= 4
+            ]
+        target = _resolve_safe_thumb_file(tname)
+        q_bytes = target.read_bytes() if target else b""
+        return q_bytes, ocr_lines, rec
+
+    def _persist_verify_update_sync(
+        rec: dict[str, Any],
+        aid: str,
+        info: Any,
+        should_group: bool,
+    ) -> list[JmCandidate] | None:
+        payload = rec.get("payload") or {}
+        raw_cands = [JmCandidate.model_validate(c) for c in payload.get("jm_candidates", [])]
+        updated = False
+        for cand in raw_cands:
+            if cand.album_id == aid:
+                apply_page_match_to_candidate(cand, info)
+                updated = True
+            else:
+                for alt in cand.alt_versions:
+                    if alt.album_id == aid:
+                        apply_page_match_to_candidate(alt, info)
+                        updated = True
+        if not updated:
+            return None
+        if should_group:
+            raw_cands = group_candidate_versions(raw_cands)
+        payload["jm_candidates"] = [c.model_dump() for c in raw_cands]
+        top_cand = raw_cands[0] if raw_cands else None
+        store.save_history(
+            history_id=rec["id"],
+            thumb_filename=rec["thumb_path"],
+            source_label=rec["source_label"] or "",
+            crop_info=rec["crop"],
+            top_jm_id=top_cand.album_id if top_cand else None,
+            top_jm_title=top_cand.title if top_cand else None,
+            jm_count=len(raw_cands),
+            upstream_count=rec["upstream_count"],
+            payload=payload,
+            created_at=rec["created_at"],
+        )
+        return raw_cands
+
     @app.post("/api/jm/verify-album")
     async def verify_jm_album(body: JmVerifyAlbumRequest) -> dict[str, Any]:
         aid = body.album_id.strip()
@@ -760,33 +831,25 @@ def create_app(
         cfg = cfg_mgr.load()
         q_bytes = b""
         ocr_lines: list[str] = []
+        rec: dict[str, Any] | None = None
         job = jobs.get(body.job_id) if body.job_id else None
         if job and job.query_bytes:
             q_bytes = job.query_bytes
             ocr_lines = list(job.ocr_lines)
         else:
-            thumb_name = body.thumb_filename.strip()
-            if not thumb_name and body.job_id:
-                rec = store.get_history(body.job_id)
-                if rec:
-                    thumb_name = str(rec.get("thumb_path") or "").strip()
-                    payload = rec.get("payload") or {}
-                    ocr_lines = [
-                        str(c.get("query") or "")
-                        for c in payload.get("clues", [])
-                        if c.get("source_engine") == "ocr" and len(str(c.get("query") or "")) >= 4
-                    ]
-            if thumb_name and SAFE_THUMB_RE.match(thumb_name):
-                base_dir = resolved_thumbs.resolve()
-                target = (base_dir / thumb_name).resolve()
-                if target.parent == base_dir and target.is_file():
-                    q_bytes = target.read_bytes()
+            q_bytes, ocr_lines, rec = await asyncio.wait_for(
+                asyncio.to_thread(_load_verify_inputs_sync, body.job_id, body.thumb_filename),
+                timeout=10.0,
+            )
 
         if not q_bytes:
             raise HTTPException(status_code=404, detail="找不到待比对的原搜索截图，请先执行一次搜图")
 
-        query_img = load_image_from_bytes(q_bytes)
-        qfeat = await asyncio.to_thread(prepare_query_features, query_img, ocr_lines)
+        def _prep_query_sync() -> tuple[Any, Any]:
+            img = load_image_from_bytes(q_bytes)
+            return img, prepare_query_features(img, ocr_lines)
+
+        query_img, qfeat = await asyncio.wait_for(asyncio.to_thread(_prep_query_sync), timeout=12.0)
         deadline = time.monotonic() + max(45.0, float(cfg.page_verify_budget_sec) * 1.5)
         info, _ = await verify_single_album(
             album_id=aid,
@@ -800,48 +863,25 @@ def create_app(
             deadline=deadline,
         )
 
-        # Persist manual confirmation back to active job & history record if available
+        updated_cands: list[JmCandidate] | None = None
         if body.job_id:
-            rec = store.get_history(body.job_id)
+            if rec is None:
+                rec = await asyncio.to_thread(store.get_history, body.job_id)
             if rec:
-                payload = rec.get("payload") or {}
-                raw_cands = [JmCandidate.model_validate(c) for c in payload.get("jm_candidates", [])]
-                updated = False
-                for c in raw_cands:
-                    if c.album_id == aid:
-                        c.page_match = info
-                        if info.verified:
-                            c.score = max(c.score, 100.0 if info.method == "visual" else 99.5)
-                            reason = f"内页实锤 · 第 {info.page_index} 页"
-                            c.match_reasons = [reason, *[r for r in c.match_reasons if not r.startswith("内页实锤")]]
-                            c.is_fallback = False
-                        updated = True
-                    else:
-                        for alt in c.alt_versions:
-                            if alt.album_id == aid:
-                                alt.page_match = info
-                                if info.verified:
-                                    alt.score = max(alt.score, 100.0 if info.method == "visual" else 99.5)
-                                updated = True
-                if updated:
-                    if cfg.group_alt_versions:
-                        raw_cands = group_candidate_versions(raw_cands)
-                    payload["jm_candidates"] = [c.model_dump() for c in raw_cands]
-                    top_cand = raw_cands[0] if raw_cands else None
-                    store.save_history(
-                        history_id=rec["id"],
-                        thumb_filename=rec["thumb_path"],
-                        source_label=rec["source_label"] or "",
-                        crop_info=rec["crop"],
-                        top_jm_id=top_cand.album_id if top_cand else None,
-                        top_jm_title=top_cand.title if top_cand else None,
-                        jm_count=len(raw_cands),
-                        upstream_count=rec["upstream_count"],
-                        payload=payload,
-                        created_at=rec["created_at"],
-                    )
+                updated_cands = await asyncio.to_thread(
+                    _persist_verify_update_sync,
+                    rec,
+                    aid,
+                    info,
+                    cfg.group_alt_versions,
+                )
+            if updated_cands is not None and job and job.payload is not None:
+                job.payload.jm_candidates = updated_cands
 
-        return {"album_id": aid, "page_match": info.model_dump()}
+        resp: dict[str, Any] = {"album_id": aid, "page_match": info.model_dump()}
+        if updated_cands is not None:
+            resp["candidates"] = [c.model_dump() for c in updated_cands]
+        return resp
 
     @app.get("/api/jm/cover/{album_id}")
     async def get_jm_cover(album_id: str) -> FileResponse:
@@ -910,9 +950,8 @@ def create_app(
     async def get_thumb(filename: str) -> FileResponse:
         if not SAFE_THUMB_RE.match(filename):
             raise HTTPException(status_code=400, detail="非法缩略图文件名")
-        base_dir = resolved_thumbs.resolve()
-        target = (base_dir / filename).resolve()
-        if target.parent != base_dir or not target.is_file():
+        target = _resolve_safe_thumb_file(filename)
+        if not target:
             raise HTTPException(status_code=404, detail="缩略图不存在")
         return FileResponse(target, media_type="image/jpeg")
 

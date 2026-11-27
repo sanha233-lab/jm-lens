@@ -187,7 +187,7 @@ _DL_STATE: dict[str, Any] = {
     "total_mb": 0.0,
     "error": "",
 }
-_DL_TASK: asyncio.Task[None] | None = None
+_BG_TASKS: set[asyncio.Task[None]] = set()
 
 _SESSION_LOCK = threading.Lock()
 _CACHED_SESSION: Any = None
@@ -204,8 +204,7 @@ def _model_paths() -> tuple[Path, Path]:
     return base / "model.onnx", base / "selected_tags.csv"
 
 
-def get_wd14_status() -> dict[str, Any]:
-    """Return install & live download state for the local WD14 ONNX model."""
+def _is_installed_unlocked() -> tuple[bool, float]:
     model_path, tags_path = _model_paths()
     installed = (
         model_path.is_file()
@@ -214,7 +213,13 @@ def get_wd14_status() -> dict[str, Any]:
         and tags_path.stat().st_size > 1_000
     )
     size_mb = round(model_path.stat().st_size / (1024 * 1024), 1) if model_path.is_file() else 0.0
+    return installed, size_mb
+
+
+def get_wd14_status() -> dict[str, Any]:
+    """Return install & live download state for the local WD14 ONNX model."""
     with _DL_LOCK:
+        installed, size_mb = _is_installed_unlocked()
         snap = dict(_DL_STATE)
     return {
         "installed": installed,
@@ -224,22 +229,6 @@ def get_wd14_status() -> dict[str, Any]:
         "size_mb": size_mb,
         **snap,
     }
-
-
-def delete_wd14_model() -> dict[str, Any]:
-    """Remove downloaded WD14 model weights and release cached ONNX session."""
-    global _CACHED_SESSION, _CACHED_TAGS
-    with _SESSION_LOCK:
-        _CACHED_SESSION = None
-        _CACHED_TAGS = None
-    model_path, tags_path = _model_paths()
-    for p in (model_path, tags_path):
-        try:
-            if p.is_file():
-                p.unlink()
-        except OSError:
-            pass
-    return get_wd14_status()
 
 
 def _download_one_file(
@@ -286,26 +275,15 @@ def _download_one_file(
         raise last_exc
 
 
-def download_wd14_model_sync(cfg: AppConfig) -> dict[str, Any]:
-    """Synchronously download selected_tags.csv and model.onnx into data/models/."""
-    status = get_wd14_status()
-    if status["installed"]:
-        return status
-
+def _run_download_locked(cfg: AppConfig) -> dict[str, Any]:
     model_path, tags_path = _model_paths()
     proxy = cfg.resolve_proxy()
-    with _DL_LOCK:
-        _DL_STATE.update(
-            {
-                "downloading": True,
-                "progress_pct": 0.0,
-                "downloaded_mb": 0.0,
-                "total_mb": 361.3,
-                "error": "",
-            }
-        )
     try:
-        with httpx.Client(proxy=proxy, timeout=httpx.Timeout(connect=20.0, read=120.0, write=30.0, pool=30.0), follow_redirects=True) as client:
+        with httpx.Client(
+            proxy=proxy,
+            timeout=httpx.Timeout(connect=20.0, read=120.0, write=30.0, pool=30.0),
+            follow_redirects=True,
+        ) as client:
             if not tags_path.is_file() or tags_path.stat().st_size < 1_000:
                 _download_one_file(client, "selected_tags.csv", tags_path, 0.0, 361.3)
             if not model_path.is_file() or model_path.stat().st_size < 10_000_000:
@@ -319,20 +297,54 @@ def download_wd14_model_sync(cfg: AppConfig) -> dict[str, Any]:
     return get_wd14_status()
 
 
+def _claim_download_slot() -> dict[str, Any] | None:
+    """Atomically reserve the download slot under lock; returns current status if already installed/active."""
+    with _DL_LOCK:
+        installed, size_mb = _is_installed_unlocked()
+        if installed or _DL_STATE["downloading"]:
+            return {
+                "installed": installed,
+                "model_id": WD14_MODEL_ID,
+                "repo": WD14_HF_REPO,
+                "model_dir": str(get_wd14_dir()),
+                "size_mb": size_mb,
+                **dict(_DL_STATE),
+            }
+        _DL_STATE.update(
+            {
+                "downloading": True,
+                "progress_pct": 0.0,
+                "downloaded_mb": 0.0,
+                "total_mb": 361.3,
+                "error": "",
+            }
+        )
+    return None
+
+
+def download_wd14_model_sync(cfg: AppConfig) -> dict[str, Any]:
+    """Synchronously download selected_tags.csv and model.onnx into data/models/."""
+    existing = _claim_download_slot()
+    if existing is not None:
+        return existing
+    return _run_download_locked(cfg)
+
+
 def start_wd14_download(cfg: AppConfig) -> dict[str, Any]:
     """Launch background async task downloading WD14 weights if not already active."""
-    global _DL_TASK
-    status = get_wd14_status()
-    if status["installed"] or status["downloading"]:
-        return status
+    existing = _claim_download_slot()
+    if existing is not None:
+        return existing
 
     async def _runner() -> None:
         try:
-            await asyncio.to_thread(download_wd14_model_sync, cfg)
+            await asyncio.to_thread(_run_download_locked, cfg)
         except Exception:
             pass
 
-    _DL_TASK = asyncio.create_task(_runner(), name="wd14-download")
+    task = asyncio.create_task(_runner(), name="wd14-download")
+    _BG_TASKS.add(task)
+    task.add_done_callback(_BG_TASKS.discard)
     return get_wd14_status()
 
 
@@ -436,16 +448,17 @@ async def _lookup_danbooru_cjk(raw_tag: str, cfg: AppConfig) -> tuple[str, str]:
             )
             if resp.status_code == 200:
                 items = resp.json()
+                picked = ""
                 if isinstance(items, list) and items:
                     other = items[0].get("other_names") or []
                     picked = _pick_cjk_name_from_wiki(list(other))
-                    if picked:
-                        _WIKI_CACHE[raw_tag] = (picked, series_jp)
-                        return picked, series_jp
+                # Cache confirmed wiki lookup result only on HTTP 200 (never poison cache on network errors)
+                _WIKI_CACHE[raw_tag] = (picked, series_jp)
+                if picked:
+                    return picked, series_jp
     except Exception:
         pass
 
-    _WIKI_CACHE[raw_tag] = ("", series_jp)
     return char_local, series_jp
 
 

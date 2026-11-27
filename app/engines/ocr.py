@@ -246,7 +246,8 @@ def _run_ocr_sync(image_bytes: bytes) -> list[tuple[str, float]]:
         )
         if header.height < 360:
             header = header.resize((header.width * 2, header.height * 2), Image.Resampling.LANCZOS)
-        header_res, _ = engine(np.array(header))
+        with _OCR_LOCK:
+            header_res, _ = engine(np.array(header))
         if header_res:
             for item in header_res:
                 if len(item) >= 3:
@@ -259,7 +260,8 @@ def _run_ocr_sync(image_bytes: bytes) -> list[tuple[str, float]]:
         work = work.copy()
         work.thumbnail((1800, 2800), Image.Resampling.LANCZOS)
 
-    result, _ = engine(np.array(work))
+    with _OCR_LOCK:
+        result, _ = engine(np.array(work))
     if result:
         for item in result:
             if len(item) >= 3:
@@ -274,7 +276,8 @@ def ocr_image_text_lines(img: Image.Image) -> list[str]:
         work = work.copy()
         work.thumbnail((1600, 1600), Image.Resampling.LANCZOS)
     engine = _get_ocr_engine()
-    result, _ = engine(np.array(work))
+    with _OCR_LOCK:
+        result, _ = engine(np.array(work))
     out: list[str] = []
     if result:
         for item in result:

@@ -198,7 +198,7 @@ class StorageManager:
     def delete_history(self, history_id: str) -> bool:
         with self._lock:
             row = self._conn.execute(
-                "SELECT thumb_path FROM history WHERE id = ?;",
+                "SELECT thumb_path, payload_json FROM history WHERE id = ?;",
                 (history_id,),
             ).fetchone()
             if not row:
@@ -206,19 +206,70 @@ class StorageManager:
             self._conn.execute("DELETE FROM history WHERE id = ?;", (history_id,))
             self._conn.commit()
             thumb_name = row["thumb_path"]
+            match_names = self._extract_match_thumb_names(row["payload_json"])
         self._cleanup_query_thumb(thumb_name)
+        for mname in match_names:
+            self._cleanup_match_thumb(mname)
         return True
 
     def clear_history(self) -> int:
         with self._lock:
-            rows = self._conn.execute("SELECT thumb_path FROM history;").fetchall()
+            rows = self._conn.execute("SELECT thumb_path, payload_json FROM history;").fetchall()
             thumb_names = [row["thumb_path"] for row in rows if row["thumb_path"]]
+            match_names: list[str] = []
+            for row in rows:
+                match_names.extend(self._extract_match_thumb_names(row["payload_json"]))
             cur = self._conn.execute("DELETE FROM history;")
             deleted = cur.rowcount or 0
             self._conn.commit()
         for thumb_name in thumb_names:
             self._cleanup_query_thumb(thumb_name)
+        for mname in set(match_names):
+            self._cleanup_match_thumb(mname)
         return deleted
+
+    @staticmethod
+    def _extract_match_thumb_names(payload_json: str | None) -> list[str]:
+        if not payload_json:
+            return []
+        try:
+            payload = json.loads(payload_json)
+        except Exception:
+            return []
+        out: list[str] = []
+
+        def _collect(pm: Any) -> None:
+            if isinstance(pm, dict):
+                url = str(pm.get("match_thumb_url") or "")
+                if url.startswith("/api/thumb/"):
+                    fname = Path(url.removeprefix("/api/thumb/")).name
+                    if fname.startswith("match_"):
+                        out.append(fname)
+
+        for cand in payload.get("jm_candidates", []) or []:
+            if isinstance(cand, dict):
+                _collect(cand.get("page_match"))
+                for alt in cand.get("alt_versions", []) or []:
+                    if isinstance(alt, dict):
+                        _collect(alt.get("page_match"))
+        return out
+
+    def _cleanup_match_thumb(self, safe_name: str) -> None:
+        if not safe_name or not safe_name.startswith("match_"):
+            return
+        with self._lock:
+            ref_hit = self._conn.execute(
+                "SELECT 1 FROM history WHERE payload_json LIKE ? LIMIT 1;",
+                (f"%{safe_name}%",),
+            ).fetchone()
+        if ref_hit:
+            return
+        target = self._thumbs_dir / safe_name
+        if target.is_file():
+            try:
+                target.unlink()
+            except OSError:
+                pass
 
     def _cleanup_query_thumb(self, thumb_name: str | None) -> None:
         if not thumb_name:

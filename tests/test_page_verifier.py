@@ -238,11 +238,15 @@ def test_manual_verify_album_endpoint_and_history_update(tmp_path: Path):
     thumb_r = client.get(pm["match_thumb_url"])
     assert thumb_r.status_code == 200
 
-    # Stored history updated with confirmed page match
+    # Stored history updated with confirmed page match AND deleted history cleans up match_*.jpg
     hist = client.get(f"/api/history/{job_id}").json()
     top = hist["payload"]["jm_candidates"][0]
     assert top["page_match"]["verified"] is True
     assert top["score"] == 100.0
+    match_fname = pm["match_thumb_url"].removeprefix("/api/thumb/")
+    assert (thumbs_dir / match_fname).is_file()
+    assert client.delete(f"/api/history/{job_id}").status_code == 200
+    assert not (thumbs_dir / match_fname).exists()
 
 
 def test_wave3_batch_verify_reorders_verified_candidate_to_top(tmp_path: Path):

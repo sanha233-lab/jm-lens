@@ -72,7 +72,8 @@ function formatJmCopyValue(albumId) {
 }
 
 function escapeHtml(str) {
-  return String(str || "")
+  if (str === null || str === undefined) return "";
+  return String(str)
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
@@ -337,7 +338,7 @@ function buildJmCardHtml(c, isFavView = false) {
         <div class="jm-meta">
           ${c.author ? `<span>画师: ${escapeHtml(c.author)}</span>` : ""}
           ${c.category ? `<span>· ${escapeHtml(c.category)}</span>` : ""}
-          ${c.page_count ? `<span>· ${c.page_count}P</span>` : ""}
+          ${c.page_count ? `<span>· ${escapeHtml(c.page_count)}P</span>` : ""}
         </div>
         ${c.matched_queries && c.matched_queries.length ? `<div class="jm-clue-hit" title="命中线索: ${escapeHtml(c.matched_queries.join(" / "))}">命中线索: ${escapeHtml(c.matched_queries[0])}</div>` : ""}
         <div class="jm-reasons">
@@ -347,7 +348,7 @@ function buildJmCardHtml(c, isFavView = false) {
         ${altVersions.length ? `
           <div class="jm-alt-wrap">
             <button type="button" class="jm-alt-toggle" data-alt-toggle="${escapeHtml(c.album_id)}">
-              <span>还有 ${altVersions.length} 个同作版本（汉化/生肉/分册）</span>
+              <span>还有 ${escapeHtml(altVersions.length)} 个同作版本（汉化/生肉/分册）</span>
               <span>▾</span>
             </button>
             <div class="jm-alt-list hidden" data-alt-list="${escapeHtml(c.album_id)}">
@@ -358,6 +359,7 @@ function buildJmCardHtml(c, isFavView = false) {
                     <div class="jm-alt-title" title="${escapeHtml(alt.title)}">${escapeHtml(alt.title)}</div>
                   </div>
                   <div class="jm-alt-actions">
+                    ${!isFavView && (state.currentJobId || state.currentThumbUrl) ? `<button type="button" class="jm-mini-btn" data-verify-id="${escapeHtml(alt.album_id)}">${state.verifyingIds.has(String(alt.album_id)) ? "核验中" : "核验"}</button>` : ""}
                     <button type="button" class="jm-mini-btn" data-copy-id="${escapeHtml(alt.album_id)}">复制</button>
                     <button type="button" class="jm-mini-btn" data-open-url="${escapeHtml(alt.web_url)}">↗</button>
                   </div>
@@ -455,22 +457,29 @@ function bindJmCardEvents(container, candidatesList) {
         const thumbName = (state.currentThumbUrl || "").split("/").pop() || "";
         const res = await ApiClient.verifyJmAlbum(aid, state.currentJobId, thumbName, true);
         const pm = res.page_match || {};
-        const idx = state.jmCandidates.findIndex((x) => String(x.album_id) === aid);
-        if (idx >= 0) {
-          state.jmCandidates[idx].page_match = pm;
-          if (pm.verified) {
-            state.jmCandidates[idx].score = Math.max(Number(state.jmCandidates[idx].score || 0), 100.0);
-            const reason = `内页实锤 · 第 ${pm.page_index} 页`;
-            const prevReasons = (state.jmCandidates[idx].match_reasons || []).filter((r) => !r.startsWith("内页实锤"));
-            state.jmCandidates[idx].match_reasons = [reason, ...prevReasons];
-            state.jmCandidates[idx].is_fallback = false;
-            const hitItem = state.jmCandidates.splice(idx, 1)[0];
-            state.jmCandidates.unshift(hitItem);
-            showToast(`实锤确认：JM${aid} 第 ${pm.page_index} 页吻合！`, "ok");
-            openCompareModal(hitItem);
-          } else {
-            showToast(`已完成 JM${aid} 扫描 (${pm.scanned_pages || 0}/${pm.total_pages || 0} 页)，未发现高置信匹配`);
+        if (Array.isArray(res.candidates) && res.candidates.length) {
+          state.jmCandidates = res.candidates;
+        } else {
+          const idx = state.jmCandidates.findIndex((x) => String(x.album_id) === aid);
+          if (idx >= 0) {
+            state.jmCandidates[idx].page_match = pm;
+            if (pm.verified) {
+              state.jmCandidates[idx].score = Math.max(Number(state.jmCandidates[idx].score || 0), 100.0);
+              const reason = `内页实锤 · 第 ${pm.page_index} 页`;
+              const prevReasons = (state.jmCandidates[idx].match_reasons || []).filter((r) => !r.startsWith("内页实锤"));
+              state.jmCandidates[idx].match_reasons = [reason, ...prevReasons];
+              state.jmCandidates[idx].is_fallback = false;
+              const hitItem = state.jmCandidates.splice(idx, 1)[0];
+              state.jmCandidates.unshift(hitItem);
+            }
           }
+        }
+        const verifiedCard = state.jmCandidates.find((x) => String(x.album_id) === aid);
+        if (pm.verified) {
+          showToast(`实锤确认：JM${aid} 第 ${pm.page_index} 页吻合！`, "ok");
+          if (verifiedCard) openCompareModal(verifiedCard);
+        } else {
+          showToast(`已完成 JM${aid} 扫描 (${pm.scanned_pages || 0}/${pm.total_pages || 0} 页)，未发现高置信匹配`);
         }
       } catch (err) {
         showToast(`内页核验失败: ${err.message}`, "err");

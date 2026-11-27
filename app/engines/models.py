@@ -86,11 +86,17 @@ class AltVersion(BaseModel):
     album_id: str
     title: str
     author: str = ""
+    category: str = ""
+    tags: list[str] = Field(default_factory=list)
     page_count: int | None = None
     score: float = 0.0
+    match_reasons: list[str] = Field(default_factory=list)
+    matched_queries: list[str] = Field(default_factory=list)
     edition_label: str = ""
     cover_url: str = ""
     web_url: str = ""
+    is_favorite: bool = False
+    is_fallback: bool = False
     page_match: PageMatchInfo | None = None
 
 
