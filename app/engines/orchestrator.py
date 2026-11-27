@@ -8,6 +8,7 @@ from collections.abc import Awaitable, Callable, Iterable
 from PIL import Image
 
 from app.config import AppConfig
+from app.engines.animetrace import search_animetrace
 from app.engines.ascii2d import search_ascii2d
 from app.engines.baidu import search_baidu
 from app.engines.bing import search_bing
@@ -18,6 +19,7 @@ from app.engines.models import EngineResult, UpstreamHit
 from app.engines.ocr import search_ocr
 from app.engines.saucenao import search_saucenao
 from app.engines.vlm import search_vlm_visual
+from app.engines.wd_tagger import search_wd14
 from app.engines.yandex import search_yandex
 from app.image_utils import generate_panel_subcrops, prepare_search_image, trim_ai_watermark_corner
 
@@ -27,6 +29,8 @@ ENGINE_HANDLERS = {
     "bing": search_bing,
     "baidu": search_baidu,
     "vlm": search_vlm_visual,
+    "wd14": search_wd14,
+    "animetrace": search_animetrace,
     "google_lens": search_google_lens,
     "saucenao": search_saucenao,
     "ehentai": search_ehentai,
@@ -40,6 +44,8 @@ ENGINE_ORDER = (
     "bing",
     "baidu",
     "vlm",
+    "wd14",
+    "animetrace",
     "google_lens",
     "saucenao",
     "ehentai",
@@ -53,6 +59,8 @@ WAVE1_ENGINES = (
     "bing",
     "baidu",
     "vlm",
+    "wd14",
+    "animetrace",
     "saucenao",
     "ehentai",
     "ascii2d",

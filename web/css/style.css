@@ -1276,6 +1276,8 @@ body {
 .badge-bing { background: rgba(14, 165, 233, 0.18); color: #7dd3fc; }
 .badge-baidu { background: rgba(59, 130, 246, 0.18); color: #93c5fd; }
 .badge-vlm { background: rgba(244, 114, 182, 0.18); color: #f9a8d4; }
+.badge-wd14 { background: rgba(16, 185, 129, 0.18); color: #6ee7b7; }
+.badge-animetrace { background: rgba(251, 146, 60, 0.18); color: #fdba74; }
 .badge-google_lens { background: rgba(74, 222, 128, 0.16); color: #86efac; }
 .badge-saucenao { background: rgba(245, 158, 11, 0.16); color: #fcd34d; }
 .badge-ehentai { background: rgba(167, 139, 250, 0.16); color: #c4b5fd; }

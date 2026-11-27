@@ -6,6 +6,8 @@ const ENGINE_LABELS = {
   bing: "Bing 视觉",
   baidu: "百度识图",
   vlm: "VLM 大脑",
+  wd14: "WD14 角色",
+  animetrace: "AnimeTrace",
   google_lens: "Google Lens",
   saucenao: "SauceNAO",
   ehentai: "E-Hentai",
@@ -24,6 +26,8 @@ const state = {
     bing: true,
     baidu: true,
     vlm: true,
+    wd14: true,
+    animetrace: true,
     google_lens: true,
     saucenao: true,
     ehentai: true,
@@ -869,15 +873,78 @@ function populateSettingsForm(cfg) {
     : "当前未检测到系统环境变量或 Windows 系统代理";
 }
 
+let wd14PollTimer = null;
+
+async function refreshWd14ModelStatus() {
+  const hint = $("wd14StatusHint");
+  const btn = $("wd14DownloadBtn");
+  const prog = $("wd14ProgressText");
+  if (!hint || !btn) return;
+  try {
+    const st = await ApiClient.getWd14Status();
+    if (st.installed) {
+      hint.textContent = `已安装 ${st.model_id} (${st.size_mb} MB)，离线角色识图已激活`;
+      btn.textContent = "模型已就绪 ✓";
+      btn.disabled = true;
+      prog.textContent = "";
+      if (wd14PollTimer) {
+        clearInterval(wd14PollTimer);
+        wd14PollTimer = null;
+      }
+      return;
+    }
+    if (st.downloading) {
+      hint.textContent = "正在从 HuggingFace / 国内镜像后台下载 WD14 ONNX 模型...";
+      btn.textContent = "下载中...";
+      btn.disabled = true;
+      prog.textContent = `${st.progress_pct || 0}% (${st.downloaded_mb || 0} / ${st.total_mb || 361} MB)`;
+      if (!wd14PollTimer) {
+        wd14PollTimer = setInterval(refreshWd14ModelStatus, 1200);
+      }
+      return;
+    }
+    if (st.error) {
+      hint.textContent = `上次下载失败: ${st.error}`;
+    } else {
+      hint.textContent = "尚未下载（设置好代理后点击下方按钮即可后台自动拉取）";
+    }
+    btn.textContent = "一键下载 (~361MB)";
+    btn.disabled = false;
+    prog.textContent = "";
+    if (wd14PollTimer) {
+      clearInterval(wd14PollTimer);
+      wd14PollTimer = null;
+    }
+  } catch (_) {}
+}
+
+async function triggerWd14Download() {
+  try {
+    await ApiClient.startWd14Download();
+    await refreshWd14ModelStatus();
+    if (!wd14PollTimer) {
+      wd14PollTimer = setInterval(refreshWd14ModelStatus, 1200);
+    }
+    showToast("已启动后台下载 WD14 角色模型", "ok");
+  } catch (err) {
+    showToast(`启动下载失败: ${err.message}`, "err");
+  }
+}
+
 function openSettings() {
   if (state.config) populateSettingsForm(state.config);
   $("settingsBackdrop").classList.remove("hidden");
   $("settingsDrawer").classList.remove("hidden");
+  refreshWd14ModelStatus();
 }
 
 function closeSettings() {
   $("settingsBackdrop").classList.add("hidden");
   $("settingsDrawer").classList.add("hidden");
+  if (wd14PollTimer) {
+    clearInterval(wd14PollTimer);
+    wd14PollTimer = null;
+  }
 }
 
 async function saveSettings() {
@@ -1088,6 +1155,7 @@ async function initApp() {
   $("settingsBackdrop").addEventListener("click", closeSettings);
   $("saveSettingsBtn").addEventListener("click", saveSettings);
   $("testConnBtn").addEventListener("click", runConnectivityTest);
+  if ($("wd14DownloadBtn")) $("wd14DownloadBtn").addEventListener("click", triggerWd14Download);
 
   // Lightbox & Side-by-Side Compare Modal
   $("closeLightboxBtn").addEventListener("click", closeLightbox);

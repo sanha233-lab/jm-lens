@@ -49,6 +49,8 @@ EngineName = Literal[
     "ascii2d",
     "iqdb",
     "vlm",
+    "wd14",
+    "animetrace",
 ]
 ClueKind = Literal["title", "title_tw", "title_cn", "author", "author_title", "circle", "tag_fallback"]
 

@@ -29,6 +29,7 @@ from app.engines.orchestrator import (
     run_upstream_engines,
 )
 from app.engines.vlm import synthesize_clues_with_vlm, test_vlm_connection
+from app.engines.wd_tagger import get_wd14_status, start_wd14_download
 from app.image_utils import (
     DEFAULT_USER_AGENT,
     auto_trim_borders,
@@ -256,12 +257,21 @@ def create_app(
                 res["message"] = f"{exe_name} 就绪 · {res['message']}"
             return res
 
+        wd_status = get_wd14_status()
+        wd_res = {
+            "name": "WD14 角色模型 (本地)",
+            "ok": bool(wd_status["installed"]),
+            "latency_ms": 0,
+            "message": f"已就绪 ({wd_status['size_mb']}MB)" if wd_status["installed"] else "未下载（设置中一键获取）",
+        }
+
         probes = await asyncio.gather(
             jm.test_connection(cfg),
             _probe_http("Yandex", "https://yandex.com/images/"),
             _probe_http("Bing 视觉", "https://www.bing.com/images"),
             _probe_http("百度识图", "https://graph.baidu.com"),
             _probe_google_lens(),
+            _probe_http("AnimeTrace", "https://www.animetrace.com"),
             _probe_http("SauceNAO", "https://saucenao.com"),
             _probe_http("E-Hentai", eh_url),
             _probe_http("ASCII2D", "https://ascii2d.net"),
@@ -276,9 +286,19 @@ def create_app(
             "services": [
                 {"name": "禁漫接口 (JM)", **jm_res},
                 *probes[1:-1],
+                wd_res,
                 {"name": "VLM 侦探大脑 (可选)", **vlm_res},
             ],
         }
+
+    @app.get("/api/models/wd14/status")
+    async def wd14_model_status() -> dict[str, Any]:
+        return get_wd14_status()
+
+    @app.post("/api/models/wd14/download")
+    async def wd14_model_download() -> dict[str, Any]:
+        cfg = cfg_mgr.load()
+        return start_wd14_download(cfg)
 
     async def _load_input_image(
         file: UploadFile | None,
@@ -501,7 +521,7 @@ def create_app(
                     has_wm, vlm_tags1 = _extract_vlm_extras(merged_results)
 
                     jm_candidates1: list[JmCandidate] = []
-                    if auto_q1:
+                    if auto_q1 or (effective_mode == "fast" and vlm_tags1):
                         job.emit("stage", {"stage": "jm", "message": f"第 1 波：使用 {len(auto_q1)} 组线索反查禁漫并扩散画师目录..."})
                         jm_candidates1 = await match_clues_to_jm(
                             auto_queries=auto_q1,

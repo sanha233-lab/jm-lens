@@ -176,6 +176,16 @@
                   <span class="engine-name">VLM 大脑</span>
                   <span class="engine-meta" data-meta="vlm"></span>
                 </button>
+                <button type="button" class="engine-pill active" data-engine="wd14">
+                  <span class="engine-dot"></span>
+                  <span class="engine-name">WD14 角色</span>
+                  <span class="engine-meta" data-meta="wd14"></span>
+                </button>
+                <button type="button" class="engine-pill active" data-engine="animetrace">
+                  <span class="engine-dot"></span>
+                  <span class="engine-name">AnimeTrace</span>
+                  <span class="engine-meta" data-meta="animetrace"></span>
+                </button>
                 <button type="button" class="engine-pill active" data-engine="google_lens">
                   <span class="engine-dot"></span>
                   <span class="engine-name">Google Lens</span>
@@ -319,6 +329,8 @@
                 <button type="button" class="filter-chip" data-filter="bing">Bing</button>
                 <button type="button" class="filter-chip" data-filter="baidu">百度识图</button>
                 <button type="button" class="filter-chip" data-filter="vlm">VLM 大脑</button>
+                <button type="button" class="filter-chip" data-filter="wd14">WD14 角色</button>
+                <button type="button" class="filter-chip" data-filter="animetrace">AnimeTrace</button>
                 <button type="button" class="filter-chip" data-filter="google_lens">Google Lens</button>
                 <button type="button" class="filter-chip" data-filter="saucenao">SauceNAO</button>
                 <button type="button" class="filter-chip" data-filter="ehentai">E-Hentai</button>
@@ -428,6 +440,16 @@
 
         <label class="field-label" style="margin-top:10px;">Google Lens 本机浏览器路径（留空自动查找 Edge / Chrome）</label>
         <input id="cfgBrowserExe" type="text" class="text-input" placeholder="留空自动检测 msedge.exe / chrome.exe" />
+      </div>
+
+      <div class="setting-group">
+        <h3>本地二次元角色模型 (WD14)</h3>
+        <div id="wd14StatusHint" class="field-hint" style="margin-top:0;margin-bottom:8px;">正在检查模型状态...</div>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <button type="button" id="wd14DownloadBtn" class="btn btn-secondary btn-xs">一键下载 (~361MB)</button>
+          <span id="wd14ProgressText" class="field-hint" style="margin-top:0;"></span>
+        </div>
+        <div class="field-hint">下载至 data/models/，离线识别数千二次元角色与标签（不打入 EXE）</div>
       </div>
 
       <div class="setting-group">

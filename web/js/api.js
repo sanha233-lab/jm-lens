@@ -100,6 +100,14 @@ const ApiClient = {
     });
   },
 
+  getWd14Status() {
+    return this.request("/api/models/wd14/status");
+  },
+
+  startWd14Download() {
+    return this.request("/api/models/wd14/download", { method: "POST" });
+  },
+
   getHistory(limit = 60) {
     return this.request(`/api/history?limit=${limit}`);
   },

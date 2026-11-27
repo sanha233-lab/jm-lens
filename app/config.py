@@ -24,6 +24,8 @@ DEFAULT_ENGINES: dict[str, bool] = {
     "ascii2d": True,
     "iqdb": True,
     "vlm": True,
+    "wd14": True,
+    "animetrace": True,
 }
 
 

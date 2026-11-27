@@ -64,9 +64,17 @@ GENERIC_BLACKLIST_PHRASES = {
     "openhentai",
     "exhentai.org",
     "e-hentai.org",
+    "nhentai",
+    "nhentai.net",
+    "japanese manga doujinshi",
+    "hentai doujinshi",
+    "anime character with blue hair and maid outfit",
     "reader susmanga",
     "mods and community",
     "vats おすすめ mod 順",
+    "おすすめ mod 順",
+    "4 nexus",
+    "mod データベース",
     "fallout4 mod データベース",
     "エロムビブログ",
     "ヘンタイ漫画",
@@ -382,6 +390,14 @@ def _engine_base_weight(hit: UpstreamHit) -> float:
         return 1.05
     if hit.engine == "yandex":
         return 1.0
+    if hit.engine == "wd14":
+        if (hit.extra or {}).get("tags_only"):
+            return 0.0
+        return 0.86 if sim >= 60 else 0.76
+    if hit.engine == "animetrace":
+        if (hit.extra or {}).get("not_confident") or sim < 70:
+            return 0.0
+        return 0.82
     if hit.engine == "ocr":
         return 1.18 if sim >= 88 else 0.95
     if hit.engine == "baidu":
@@ -635,9 +651,9 @@ def extract_clues_from_hits(hits: Iterable[UpstreamHit], max_auto_queries: int =
     def _norm_q(q: str) -> str:
         return to_simplified(q).casefold()
 
-    # Split visual hits vs OCR/VLM text/semantic clues so neither drowns out the other
-    text_pool = [c for c in pool if c.source_engine in ("ocr", "vlm")]
-    visual_pool = [c for c in pool if c.source_engine not in ("ocr", "vlm")]
+    # Split visual hits vs OCR/VLM/character clues so neither drowns out the other
+    text_pool = [c for c in pool if c.source_engine in ("ocr", "vlm", "wd14", "animetrace")]
+    visual_pool = [c for c in pool if c.source_engine not in ("ocr", "vlm", "wd14", "animetrace")]
 
     title_cap = max(3, max_q - 3)
     author_cap = title_cap + (2 if max_q >= 9 else 1)
