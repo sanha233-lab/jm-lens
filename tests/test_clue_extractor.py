@@ -172,4 +172,43 @@ def test_single_domain_yandex_sc_tc_no_double_slot_and_ocr_priority():
     assert "狄安娜" in ocr_queries
 
 
+def test_clean_yandex_symmetric_x_and_domain_aggregator_noise_filter():
+    hits = [
+        UpstreamHit(engine="yandex", title="ExHentai.org", url="https://exhentai.org/g/1/a"),
+        UpstreamHit(engine="yandex", title="akuma.moe", url="https://akuma.moe/g/1"),
+        UpstreamHit(engine="yandex", title="第 109 頁\xa0-\xa0メ ツ ブ シ デ コ × デ コ + ", url="https://site1.example/1"),
+        UpstreamHit(engine="yandex", title="第 109 頁 - メ ツ ブ シ デ コ × デ コ +", url="https://site2.example/2"),
+        UpstreamHit(engine="yandex", title="エ ロ ム ビ ブ ロ グ - 無料エロ漫画", url="https://eromubi.example/3"),
+        UpstreamHit(engine="google_lens", title="萌幻之乡 同人图集/有修正/AI】Amiyako 大佬作品deepseek：偷啃被发现 ...", similarity=88.0),
+    ]
+    auto_queries, all_clues = extract_clues_from_hits(hits, max_auto_queries=10)
+    all_text = [c.query for c in all_clues]
+    auto_text = [c.query for c in auto_queries]
+
+    assert all(bad not in all_text for bad in ("ExHentai.org", "akuma.moe", "org", "エロムビブログ"))
+    assert "メツブシ" in all_text
+    assert "デコ×デコ" in all_text
+    assert "Amiyako" in auto_text
+    assert "Free" not in all_text and "Read" not in all_text and "NEWS" not in all_text
+    assert len(auto_queries) <= 10
+
+
+def test_episode_suffix_and_google_lens_publisher_noise_filtered():
+    hits = [
+        UpstreamHit(engine="yandex", title="魔 砲 少 女 シ エ ス タ 第 1-2 話", url="https://y.example/1"),
+        UpstreamHit(engine="google_lens", title="Amiyako 大佬作品deepseek：偷啃被发现 ...", similarity=88.0),
+        UpstreamHit(engine="google_lens", title="KADOKAWA 電撃文庫 - Free Read Page NEWS", similarity=78.0),
+        UpstreamHit(engine="google_lens", title="takecomic.jp 竹コミ! 作品一覧", similarity=78.0),
+    ]
+    auto_queries, all_clues = extract_clues_from_hits(hits, max_auto_queries=10)
+    auto_text = [c.query for c in auto_queries]
+    all_text = [c.query for c in all_clues]
+
+    assert "魔砲少女シエスタ" in all_text
+    assert all("第 1-2 話" not in t for t in all_text)
+    assert "Amiyako" in auto_text
+    assert "偷啃被发现" in auto_text or "偷啃被發現" in auto_text
+    assert all(bad not in all_text for bad in ("Free", "Read", "NEWS", "takecomic.jp 竹コミ! 作品一覧"))
+
+
 

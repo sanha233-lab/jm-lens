@@ -23,21 +23,21 @@ NOISE_TAG_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"^(?:ai|ai生成|ai\s*generated|ongoing|complete|wip|sample|サンプル|\d+p|\d+ページ)$", re.I),
 )
 
-YANDEX_ENGLISH_NOISE_RE = re.compile(
-    r"\b(?:hentai\d*|doujinshi|doujin|manga|mangas|manhwa|manhua|webtoons?|comics?|comic|"
-    r"read|online|free|raw|for\s+free|english|chinese|japanese|korean|sub|eng|"
-    r"decensored|uncensored|censored|digital|dl|mosaic|final|"
-    r"nhentai|hitomi|e-hentai|exhentai|imhentai|openhentai|acgmhn|jmcomic|18comic|"
-    r"toonfreak|utoon|kaliscan|mangaread|anisearch|anime-planet|telegraph|"
-    r"recommendations?|light\s+novel|manga\s+like|porncomics?|xxx|"
-    r"pixiv|twitter|page|pages|chapter|ch\.\d+|vol\.\d+|part\s*\d+|watch|download|gallery|galleries)\b",
-    re.I,
-)
 YANDEX_CJK_SEO_SUFFIX_RE = re.compile(
     r"(?:中国[翻翻譯][訳譯]?|中國[翻翻譯][訳譯]?|日[语語]版(?:同.*)?|中文版.*|"
     r"在[线線][阅閱]?[读讀]?.*|免[费費]漫[画畫]?.*|同人[志誌]?.*|全彩漫[画畫]?.*|"
     r"全[集彩].*|[无無]修.*|[個个]人[汉漢]化.*|[汉漢]化[版組组]?|漫蛙.*|腐宅.*|漫[画畫]分[类類].*|"
+    r"第\s*\d+(?:\s*[-~～/／]\s*\d+)?\s*[話话頁页回巻卷].*|"
     r"最新最狂.*|最火的.*|更新[状狀][态態].*|[连連][载載]中.*)$"
+)
+WEB_PUBLISHER_NOISE_RE = re.compile(
+    r"(?:電撃文庫|電撃の新文芸|ヤンジャン|ヤングジャンプ|ツイコミ|サンデーうぇぶり|カドコミ|"
+    r"オーバーラップ|つばさ文庫|芳文社|週刊漫画times|京都芸術大学|マンガコース|女性マンガレーベル|"
+    r"楽天ブックス|楽天kobo|メロンブックス|melonbooks|公式サイト|公式アカウント|株式会社|電子書籍|"
+    r"新浪财经|ptt網頁版|entergram|kadokawa|takecomic|aonohako-anime|chiramune|fate-go|hololive|"
+    r"character\s+(?:identification|recognition|identifier)|identify\s+any\s+anime|"
+    r"b站评论区|月台上的女人|cosp|fandom)",
+    re.I,
 )
 GENERIC_BLACKLIST_PHRASES = {
     "unknown",
@@ -46,6 +46,33 @@ GENERIC_BLACKLIST_PHRASES = {
     "comic",
     "manga",
     "doujinshi",
+    "org",
+    "com",
+    "net",
+    "moe",
+    "news",
+    "page",
+    "free",
+    "read",
+    "girl",
+    "fate",
+    "will",
+    "chan",
+    "akuma.moe",
+    "hentaienvy",
+    "openhenta",
+    "openhentai",
+    "exhentai.org",
+    "e-hentai.org",
+    "reader susmanga",
+    "mods and community",
+    "vats おすすめ mod 順",
+    "fallout4 mod データベース",
+    "エロムビブログ",
+    "ヘンタイ漫画",
+    "無料エロ漫画",
+    "エロ漫画",
+    "エロ同人",
     "工口漫画",
     "工口漫畫",
     "成人漫画",
@@ -66,12 +93,41 @@ GENERIC_BLACKLIST_PHRASES = {
     "日语",
     "日語",
     "禁漫天堂",
+    "燃烧吧",
+    "燃燒吧",
+    "将眼前",
+    "將眼前",
+    "上次是",
+    "超好看",
+    "我上次拍",
+    "一星期前",
+    "我回来了",
+    "我回來了",
+    "翻译",
+    "翻譯",
+    "翻译任务",
+    "翻譯任務",
+    "任务也大多",
+    "任务也太多",
 }
 ASCII_STOPWORD_EDGE_RE = re.compile(
     r"^(?:and|at|for|in|of|the|to|with|on|by|from|or)\b|\b(?:and|at|for|in|of|the|to|with|on|by|from|or)$",
     re.I,
 )
+YANDEX_ENGLISH_NOISE_RE = re.compile(
+    r"\b(?:hentai\d*|doujinshi|doujin|manga|mangas|manhwa|manhua|webtoons?|comics?|comic|"
+    r"read|online|free|raw|for\s+free|english|chinese|japanese|korean|sub|eng|mtl|"
+    r"decensored|uncensored|censored|digital|dl|mosaic|final|"
+    r"nhentai|hitomi|e-hentai|exhentai|imhentai|openhentai|openhenta|hentaienvy|akuma|acgmhn|jmcomic|18comic|"
+    r"toonfreak|utoon|kaliscan|mangaread|anisearch|anime-planet|telegraph|susmanga|reader|"
+    r"recommendations?|light\s+novel|manga\s+like|porncomics?|xxx|mods|community|database|fallout\d*|vats|"
+    r"pixiv|twitter|page|pages|chapter|ch\.\d+|vol\.\d+|part\s*\d+|watch|download|gallery|galleries|org|moe|com|net)\b",
+    re.I,
+)
+DOMAIN_ONLY_RE = re.compile(r"^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,10}$", re.I)
+THAI_RE = re.compile(r"[\u0e00-\u0e7f]")
 YANDEX_KANA_AUTHOR_TITLE_RE = re.compile(r"^([ぁ-んァ-ヶー]{4,10})([\u4e00-\u9fff].{3,})$")
+YANDEX_KANA_SYMM_X_RE = re.compile(r"^([ぁ-んァ-ヶー]{3,10})([ァ-ヶー\u4e00-\u9fff]{2,8})×([ァ-ヶー\u4e00-\u9fff]{2,8})$")
 KANA_HYPHEN_RE = re.compile(r"(?<=[\u3040-\u30ff])-(?=[\u3040-\u30ff])")
 SPACED_CJK_RE = re.compile(r"(?<=[\u3040-\u30ff\u4e00-\u9fff\u30fc])\s+(?=[\u3040-\u30ff\u4e00-\u9fff\u30fc])")
 
@@ -109,6 +165,10 @@ def _has_unbalanced_brackets(text: str) -> bool:
 
 def _is_broken_fragment(text: str) -> bool:
     if not text or len(text) < 2 or text.isdigit():
+        return True
+    if THAI_RE.search(text):
+        return True
+    if DOMAIN_ONLY_RE.match(text.strip()):
         return True
     if all(ch in "~～-_*·•.,!?()[]【】 " for ch in text):
         return True
@@ -204,7 +264,7 @@ def clean_yandex_typed_segments(raw_title: str) -> list[tuple[str, str]]:
     Normalize Yandex SEO titles with spaced CJK/Japanese characters and return
     [(segment, inferred_kind)] where inferred_kind is 'author', 'circle', or 'title'.
     """
-    text = normalize_unicode(raw_title)
+    text = normalize_unicode((raw_title or "").replace("\xa0", " "))
     if not text:
         return []
 
@@ -212,7 +272,7 @@ def clean_yandex_typed_segments(raw_title: str) -> list[tuple[str, str]]:
     seen: set[str] = set()
 
     def _push(val: str, kind: str) -> None:
-        v = val.strip(" -–—.,!?~·•")
+        v = val.strip(" -–—.,!?~·•+")
         if _is_broken_fragment(v):
             return
         if v.lower() in {"hentai", "doujinshi", "manga", "comic", "unknown", "original"}:
@@ -229,15 +289,17 @@ def clean_yandex_typed_segments(raw_title: str) -> list[tuple[str, str]]:
         _push(SPACED_CJK_RE.sub("", KANA_HYPHEN_RE.sub("ー", circle)), "circle")
 
     work = unbracketed or text
+    work = re.sub(r"第\s*\d+\s*[頁页话話]\s*[-–—:\s]*", "", work).rstrip(" +")
     work = YANDEX_ENGLISH_NOISE_RE.sub(" | ", work)
     chunks = re.split(r"\s*(?:\||｜|–|—|:|\s-\s|&amp;|&)\s*", work)
 
     for chunk in chunks:
-        c = chunk.strip(" -–—.,!?~·•")
+        c = chunk.strip(" -–—.,!?~·•+")
         if not c:
             continue
         c = KANA_HYPHEN_RE.sub("ー", c)
         c = SPACED_CJK_RE.sub("", c)
+        c = re.sub(r"\s*×\s*", "×", c)
         c = YANDEX_CJK_SEO_SUFFIX_RE.sub("", c).strip()
         if _is_broken_fragment(c):
             continue
@@ -247,12 +309,15 @@ def clean_yandex_typed_segments(raw_title: str) -> list[tuple[str, str]]:
             for tok in sub_tokens:
                 tok = YANDEX_CJK_SEO_SUFFIX_RE.sub("", tok).strip()
                 if len(tok) >= 2:
-                    # Short pure-kana leading token is frequently the author/circle
                     kind = "author" if (len(sub_tokens) == 2 and tok == sub_tokens[0] and not CJK_RE.search(tok) and JAPANESE_KANA_RE.search(tok) and 3 <= len(tok) <= 10) else "title"
                     _push(tok, kind)
         else:
+            m_symm_x = YANDEX_KANA_SYMM_X_RE.match(c)
             m_kana_split = YANDEX_KANA_AUTHOR_TITLE_RE.match(c)
-            if m_kana_split:
+            if m_symm_x and m_symm_x.group(2) == m_symm_x.group(3):
+                _push(m_symm_x.group(1), "author")
+                _push(f"{m_symm_x.group(2)}×{m_symm_x.group(3)}", "title")
+            elif m_kana_split:
                 _push(m_kana_split.group(1), "author")
                 _push(m_kana_split.group(2), "title")
             else:
@@ -307,12 +372,20 @@ def to_traditional(text: str) -> str:
 
 def _engine_base_weight(hit: UpstreamHit) -> float:
     sim = hit.similarity if hit.similarity is not None else 75.0
+    if hit.engine == "google_lens":
+        return 1.22
+    if hit.engine == "vlm":
+        return 1.35 if sim >= 88 else 1.05
     if hit.engine == "ehentai":
-        return 1.25
+        return 1.35
+    if hit.engine == "bing":
+        return 1.05
     if hit.engine == "yandex":
         return 1.0
     if hit.engine == "ocr":
         return 1.18 if sim >= 88 else 0.95
+    if hit.engine == "baidu":
+        return 0.90
     if hit.engine == "saucenao":
         if sim >= 85:
             return 1.40
@@ -328,7 +401,7 @@ def _engine_base_weight(hit: UpstreamHit) -> float:
     return 0.65
 
 
-def extract_clues_from_hits(hits: Iterable[UpstreamHit]) -> tuple[list[ExtractedClue], list[ExtractedClue]]:
+def extract_clues_from_hits(hits: Iterable[UpstreamHit], max_auto_queries: int = 6) -> tuple[list[ExtractedClue], list[ExtractedClue]]:
     """
     Distill high-signal search clues from upstream engine hits.
     Returns (auto_queries, all_clues).
@@ -457,13 +530,25 @@ def extract_clues_from_hits(hits: Iterable[UpstreamHit]) -> tuple[list[Extracted
         if hit.circle and hit.circle != hit.author and not _is_broken_fragment(hit.circle):
             _add_clue(hit.circle, "circle", base_w * 0.85, "ocr", "OCR 社团")
 
-    # Process SauceNAO / E-Hentai / ASCII2D / IQDB hits
+    # Process SauceNAO / E-Hentai / ASCII2D / IQDB / Google Lens / Bing / Baidu / VLM hits
+    web_rank_map: dict[str, int] = {"google_lens": 0, "bing": 0, "baidu": 0}
     for hit in hits_list:
         if hit.engine in ("yandex", "ocr"):
             continue
         base_w = _engine_base_weight(hit)
         if base_w <= 0.0:
             continue
+
+        if hit.engine in web_rank_map:
+            wr = web_rank_map[hit.engine]
+            web_rank_map[hit.engine] = wr + 1
+            raw_for_noise = f"{hit.title} {hit.url} {hit.source_site}"
+            if WEB_PUBLISHER_NOISE_RE.search(raw_for_noise):
+                continue
+            if wr >= 5:
+                continue
+            rank_mult = (1.0, 0.90, 0.80, 0.62, 0.56)[wr]
+            base_w *= rank_mult
 
         raw_candidates: list[str] = []
         if hit.title_jp:
@@ -478,18 +563,33 @@ def extract_clues_from_hits(hits: Iterable[UpstreamHit]) -> tuple[list[Extracted
         parsed_circle = hit.circle.strip()
 
         clean_titles: list[str] = []
-        for raw_title in raw_candidates:
-            if hit.engine == "iqdb" and "匹配" in raw_title:
-                continue
-            circle, author, clean = strip_doujin_brackets(raw_title)
-            if not parsed_circle and circle:
-                parsed_circle = circle
-            if not parsed_author and author:
-                parsed_author = author
+        if hit.engine in ("google_lens", "bing", "baidu"):
+            for raw_title in raw_candidates:
+                clean = normalize_unicode(raw_title)
+                clean = re.sub(r"^[^【\[]*[】\]]\s*", "", clean)
+                clean = re.sub(r"(?:\.\.\.|…)+$", "", clean).strip()
+                # Extract Latin creator handle only before explicit creator markers (avoid Free/Read/NEWS)
+                for lat in re.findall(r"\b([A-Za-z][A-Za-z0-9_-]{2,20})\s*(?:大佬|先生|老师|老師|画师|畫師|作品)", clean):
+                    _add_clue(lat, "author", base_w * 0.98, hit.engine, f"{hit.engine} 画师线索")
+                for seg in re.split(r"\s*(?:\||｜|：|:|/|—)\s*", clean):
+                    seg = re.sub(r"^(?:[a-z0-9-]+\.[a-z]{2,8}|X|Bilibili|pixiv)\s+", "", seg, flags=re.I).strip()
+                    seg = re.sub(r"\b[A-Za-z][A-Za-z0-9_-]{2,20}\s*(?:大佬|先生|老师|老師|画师|畫師|作品).*$", "", seg).strip()
+                    seg = YANDEX_CJK_SEO_SUFFIX_RE.sub("", seg).strip(" -–—.,!?~·•【】[]()")
+                    if seg and len(seg) >= 3 and not _is_broken_fragment(seg) and seg not in clean_titles:
+                        clean_titles.append(seg)
+        else:
+            for raw_title in raw_candidates:
+                if hit.engine == "iqdb" and "匹配" in raw_title:
+                    continue
+                circle, author, clean = strip_doujin_brackets(raw_title)
+                if not parsed_circle and circle:
+                    parsed_circle = circle
+                if not parsed_author and author:
+                    parsed_author = author
 
-            for part in split_dual_titles(clean):
-                if part not in clean_titles:
-                    clean_titles.append(part)
+                for part in split_dual_titles(clean):
+                    if part not in clean_titles:
+                        clean_titles.append(part)
 
         for idx, t in enumerate(clean_titles):
             title_w = base_w * (1.0 if idx == 0 else 0.92)
@@ -506,8 +606,8 @@ def extract_clues_from_hits(hits: Iterable[UpstreamHit]) -> tuple[list[Extracted
                     _add_clue(cn, "title_cn", title_w * 0.94, hit.engine, "简体变体")
 
             sub_split = re.split(r"\s*[-:~—～]\s*", t)
-            if len(sub_split) > 1 and len(sub_split[0].strip()) >= 4 and len(t) > 16:
-                _add_clue(sub_split[0].strip(), "title", title_w * 0.84, hit.engine, "主标题片段")
+            if len(sub_split) > 1 and len(sub_split[0].strip()) >= 4:
+                _add_clue(sub_split[0].strip(), "title", title_w * 0.92, hit.engine, "主标题片段")
 
         if parsed_author:
             _add_clue(parsed_author, "author", base_w * 0.82, hit.engine, "画师")
@@ -527,6 +627,7 @@ def extract_clues_from_hits(hits: Iterable[UpstreamHit]) -> tuple[list[Extracted
     high_signal = [c for c in sorted_clues if c.weight >= 0.78]
     pool = high_signal if high_signal else sorted_clues[:2]
 
+    max_q = max(2, int(max_auto_queries))
     auto_queries: list[ExtractedClue] = []
     seen_q: set[str] = set()
     seen_norm: set[str] = set()
@@ -534,13 +635,15 @@ def extract_clues_from_hits(hits: Iterable[UpstreamHit]) -> tuple[list[Extracted
     def _norm_q(q: str) -> str:
         return to_simplified(q).casefold()
 
-    # Reserve 2-3 high-signal OCR clues so OCR text rescues unindexed new manga
-    ocr_pool = [c for c in pool if c.source_engine == "ocr"]
-    visual_pool = [c for c in pool if c.source_engine != "ocr"]
+    # Split visual hits vs OCR/VLM text/semantic clues so neither drowns out the other
+    text_pool = [c for c in pool if c.source_engine in ("ocr", "vlm")]
+    visual_pool = [c for c in pool if c.source_engine not in ("ocr", "vlm")]
 
-    # Up to 4 visual clues (3 titles + 1 author/circle if present), deduplicating SC/TC variants
+    title_cap = max(3, max_q - 3)
+    author_cap = title_cap + (2 if max_q >= 9 else 1)
+
     for clue in visual_pool:
-        if len(auto_queries) >= 3:
+        if len(auto_queries) >= title_cap:
             break
         qk = clue.query.casefold()
         nk = _norm_q(clue.query)
@@ -550,7 +653,7 @@ def extract_clues_from_hits(hits: Iterable[UpstreamHit]) -> tuple[list[Extracted
             seen_norm.add(nk)
 
     for clue in visual_pool:
-        if len(auto_queries) >= 4:
+        if len(auto_queries) >= author_cap:
             break
         qk = clue.query.casefold()
         nk = _norm_q(clue.query)
@@ -560,11 +663,11 @@ def extract_clues_from_hits(hits: Iterable[UpstreamHit]) -> tuple[list[Extracted
             seen_norm.add(nk)
 
     max_vis_weight = max((c.weight for c in visual_pool), default=0.0)
-    ocr_slot_cap = 3 if (not visual_pool or max_vis_weight < 1.25 or len(auto_queries) <= 2) else 2
+    text_slot_cap = 3 if (not visual_pool or max_vis_weight < 1.25 or len(auto_queries) <= 2 or max_q >= 9) else 2
 
-    ocr_added = 0
-    for clue in ocr_pool:
-        if len(auto_queries) >= 6 or ocr_added >= ocr_slot_cap:
+    text_added = 0
+    for clue in text_pool:
+        if len(auto_queries) >= max_q or text_added >= text_slot_cap:
             break
         qk = clue.query.casefold()
         nk = _norm_q(clue.query)
@@ -572,10 +675,10 @@ def extract_clues_from_hits(hits: Iterable[UpstreamHit]) -> tuple[list[Extracted
             auto_queries.append(clue)
             seen_q.add(qk)
             seen_norm.add(nk)
-            ocr_added += 1
+            text_added += 1
 
     for clue in pool:
-        if len(auto_queries) >= 6:
+        if len(auto_queries) >= max_q:
             break
         qk = clue.query.casefold()
         nk = _norm_q(clue.query)
@@ -585,14 +688,14 @@ def extract_clues_from_hits(hits: Iterable[UpstreamHit]) -> tuple[list[Extracted
             seen_norm.add(nk)
 
     for clue in pool:
-        if len(auto_queries) >= 4:
+        if len(auto_queries) >= min(4, max_q):
             break
         qk = clue.query.casefold()
         if qk not in seen_q and clue.weight >= 1.15:
             auto_queries.append(clue)
             seen_q.add(qk)
 
-    visible_clues = list(sorted_clues[:14])
+    visible_clues = list(sorted_clues[:max(24, max_q + 10)])
     visible_keys = {c.query.casefold() for c in visible_clues}
     for aq in auto_queries:
         if aq.query.casefold() not in visible_keys:
@@ -602,10 +705,13 @@ def extract_clues_from_hits(hits: Iterable[UpstreamHit]) -> tuple[list[Extracted
     return auto_queries, visible_clues
 
 
-def extract_clues_from_engine_results(results: list[EngineResult]) -> tuple[list[ExtractedClue], list[ExtractedClue]]:
+def extract_clues_from_engine_results(
+    results: list[EngineResult],
+    max_auto_queries: int = 6,
+) -> tuple[list[ExtractedClue], list[ExtractedClue]]:
     """Collect hits across all engine results and extract clues."""
     all_hits: list[UpstreamHit] = []
     for res in results:
         if res.status == "ok":
             all_hits.extend(res.hits)
-    return extract_clues_from_hits(all_hits)
+    return extract_clues_from_hits(all_hits, max_auto_queries=max_auto_queries)

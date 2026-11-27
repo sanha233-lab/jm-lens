@@ -101,3 +101,32 @@ def test_visual_signature_similarity_distinguishes_images():
     assert visual_similarity(sig_a, sig_a2) >= 90.0
     assert visual_similarity(sig_a, sig_b) < 65.0
 
+
+def test_auto_trim_strips_ios_viewer_bars_with_icons():
+    from app.image_utils import generate_panel_subcrops
+
+    # Tall phone screenshot: dark chrome top (0..120) & bottom (880..1000) containing bright UI icons/buttons
+    shot = Image.new("RGB", (400, 1000), (8, 8, 10))
+    draw = ImageDraw.Draw(shot)
+    # Top status clock & counter text
+    draw.rectangle([30, 22, 95, 38], fill=(240, 240, 240))
+    draw.rectangle([180, 75, 220, 88], fill=(200, 200, 200))
+    # Main manga panels with gutter around y=500..520
+    draw.rectangle([0, 125, 400, 495], fill=(248, 248, 248))
+    draw.rectangle([40, 160, 360, 460], fill=(35, 35, 45))
+    draw.rectangle([0, 525, 400, 875], fill=(248, 248, 248))
+    draw.ellipse([70, 560, 330, 830], fill=(20, 20, 30))
+    # Bottom thin progress bar + playback buttons
+    draw.rectangle([40, 915, 360, 922], fill=(220, 220, 220))
+    draw.rectangle([60, 955, 84, 975], fill=(230, 230, 230))
+    draw.rectangle([310, 955, 336, 975], fill=(230, 230, 230))
+
+    trimmed, box = auto_trim_borders(shot)
+    assert box["trimmed"] is True
+    assert trimmed.height < 800
+    assert trimmed.height >= 700
+
+    subcrops = generate_panel_subcrops(trimmed, max_crops=3)
+    assert len(subcrops) >= 2
+    assert all(min(crop.size) >= 160 for _, crop in subcrops)
+

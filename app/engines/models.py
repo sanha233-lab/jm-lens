@@ -38,11 +38,26 @@ class EngineResult(BaseModel):
     hint: str = ""
 
 
+EngineName = Literal[
+    "yandex",
+    "ocr",
+    "google_lens",
+    "bing",
+    "baidu",
+    "saucenao",
+    "ehentai",
+    "ascii2d",
+    "iqdb",
+    "vlm",
+]
+ClueKind = Literal["title", "title_tw", "title_cn", "author", "author_title", "circle", "tag_fallback"]
+
+
 class ExtractedClue(BaseModel):
     """Search query clue distilled from upstream metadata."""
 
     query: str
-    kind: Literal["title", "title_tw", "title_cn", "author", "author_title", "circle"] = "title"
+    kind: ClueKind = "title"
     weight: float = 1.0
     source_engine: str = ""
     label: str = ""
@@ -63,6 +78,7 @@ class JmCandidate(BaseModel):
     cover_url: str = ""
     web_url: str = ""
     is_favorite: bool = False
+    is_fallback: bool = False
 
 
 class SearchPayload(BaseModel):

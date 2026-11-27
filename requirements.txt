@@ -12,5 +12,6 @@ zhconv>=1.4.3
 rapidfuzz>=3.10.0
 pydantic>=2.0.0
 rapidocr-onnxruntime>=1.2.3
+playwright>=1.50.0
 pyinstaller>=6.10.0
 pytest>=8.3.0

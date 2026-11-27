@@ -137,19 +137,48 @@ def crop_normalized(img: Image.Image, x: float, y: float, w: float, h: float) ->
 
 
 def _is_uniform_strip(strip: Image.Image, tolerance: int) -> bool:
-    """Return True when a 1px strip has low variance and near-uniform solid/near-solid color."""
+    """Return True when a 1px strip has low variance and near-solid uniform color."""
     stat = ImageStat.Stat(strip)
-    # Check max channel std-dev and span; uniform chat/phone screenshot bars are very flat
     if max(stat.stddev) > tolerance:
         return False
-    extrema = stat.extrema
-    max_span = max(hi - lo for lo, hi in extrema)
+    max_span = max(hi - lo for lo, hi in stat.extrema)
     return max_span <= tolerance * 2.2
+
+
+def _is_neutral_chrome_color(rgb: tuple[int, int, int] | list[float]) -> bool:
+    luma = 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]
+    sat = max(rgb) - min(rgb)
+    return (luma < 125 and sat <= 18) or luma > 246
+
+
+def _is_viewer_bar_row(row_rgb: Image.Image, bg_rgb: tuple[int, int, int]) -> bool:
+    """
+    Return True for phone screenshot top/bottom chrome rows whose background is dark/mid-grey/white
+    while allowing <=30% small status icons, counters, or playback buttons.
+    """
+    if not _is_neutral_chrome_color(bg_rgb):
+        return False
+    pixels = list(_iter_image_pixels(row_rgb))
+    if not pixels:
+        return False
+    r0, g0, b0 = bg_rgb
+    close_count = sum(
+        1 for r, g, b in pixels if abs(r - r0) <= 26 and abs(g - g0) <= 26 and abs(b - b0) <= 26
+    )
+    return (close_count / len(pixels)) >= 0.70
+
+
+def _sample_edge_bg(small: Image.Image, y: int) -> tuple[int, int, int]:
+    sw = small.width
+    px_a = small.getpixel((max(0, sw // 6), y))
+    px_b = small.getpixel((sw // 2, y))
+    px_c = small.getpixel((min(sw - 1, (sw * 5) // 6), y))
+    return min((px_a, px_b, px_c), key=lambda c: c[0] + c[1] + c[2])
 
 
 def auto_trim_borders(img: Image.Image, tolerance: int = 16) -> tuple[Image.Image, dict[str, Any]]:
     """
-    Detect and trim solid uniform screenshot borders (black/white/chat window bars)
+    Detect and trim solid uniform borders and mobile viewer status/control bars
     from all four edges without over-cropping real manga panels.
     """
     rgb = img.convert("RGB")
@@ -157,13 +186,11 @@ def auto_trim_borders(img: Image.Image, tolerance: int = 16) -> tuple[Image.Imag
     if width < 96 or height < 96:
         return rgb, {"x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0, "trimmed": False}
 
-    # Analyze on a downscaled copy for speed, then map back proportionally
     scale = min(1.0, 480.0 / max(width, height))
     sw = max(32, int(round(width * scale)))
     sh = max(32, int(round(height * scale)))
     small = rgb.resize((sw, sh), Image.Resampling.BILINEAR)
 
-    # First check fast bounding box against corner color via ImageChops
     top = 0
     bottom = sh
     left = 0
@@ -172,27 +199,49 @@ def auto_trim_borders(img: Image.Image, tolerance: int = 16) -> tuple[Image.Imag
     max_trim_y = int(sh * 0.42)
     max_trim_x = int(sw * 0.42)
 
-    # Scan top edge
-    ref_top = small.getpixel((sw // 2, 0))
-    while top < max_trim_y and (bottom - top) > 48:
-        row = small.crop((0, top, sw, top + 1))
-        diff = ImageChops.difference(row, Image.new("RGB", (sw, 1), ref_top))
-        if _is_uniform_strip(row, tolerance) and max(ImageStat.Stat(diff).mean) <= tolerance * 1.5:
-            top += 1
-        else:
-            break
+    def _scan_vertical(start_y: int, step: int, limit_steps: int) -> int:
+        ref = _sample_edge_bg(small, start_y)
+        start_luma = 0.299 * ref[0] + 0.587 * ref[1] + 0.114 * ref[2]
+        start_dark = start_luma < 125 and (max(ref) - min(ref)) <= 18
+        start_white = start_luma > 246
+        allow_viewer_chrome = (height / max(1, width) >= 1.35) and (start_dark or start_white)
+        last_good = start_y
+        miss_streak = 0
+        for step_idx in range(limit_steps):
+            y = start_y + step * step_idx
+            if step > 0 and (bottom - y) <= 48:
+                break
+            if step < 0 and (y - top + 1) <= 48:
+                break
+            row = small.crop((0, y, sw, y + 1))
+            row_mean = ImageStat.Stat(row).mean
+            row_luma = 0.299 * row_mean[0] + 0.587 * row_mean[1] + 0.114 * row_mean[2]
+            row_sat = max(row_mean) - min(row_mean)
+            diff = ImageChops.difference(row, Image.new("RGB", (sw, 1), ref))
+            is_unif = _is_uniform_strip(row, tolerance)
+            uniform_ok = is_unif and max(ImageStat.Stat(diff).mean) <= tolerance * 1.5
+            same_polarity_neutral = (start_dark and row_luma < 125 and row_sat <= 18) or (start_white and row_luma > 246)
+            neutral_unif = allow_viewer_chrome and is_unif and same_polarity_neutral
+            viewer_ok = allow_viewer_chrome and _is_viewer_bar_row(row, ref)
+            # Hit a uniform opposite-polarity page edge (e.g., white manga page border after dark viewer chrome) -> stop immediately
+            if start_dark and is_unif and row_luma > 205:
+                break
+            if start_white and is_unif and row_luma < 60:
+                break
+            if neutral_unif:
+                ref = (int(round(row_mean[0])), int(round(row_mean[1])), int(round(row_mean[2])))
+            if uniform_ok or neutral_unif or viewer_ok:
+                miss_streak = 0
+                last_good = y + (1 if step > 0 else 0)
+            elif allow_viewer_chrome and miss_streak < 8:
+                miss_streak += 1
+            else:
+                break
+        return last_good
 
-    # Scan bottom edge
-    ref_bottom = small.getpixel((sw // 2, sh - 1))
-    while (sh - bottom) < max_trim_y and (bottom - top) > 48:
-        row = small.crop((0, bottom - 1, sw, bottom))
-        diff = ImageChops.difference(row, Image.new("RGB", (sw, 1), ref_bottom))
-        if _is_uniform_strip(row, tolerance) and max(ImageStat.Stat(diff).mean) <= tolerance * 1.5:
-            bottom -= 1
-        else:
-            break
+    top = _scan_vertical(0, 1, max_trim_y)
+    bottom = _scan_vertical(sh - 1, -1, max_trim_y)
 
-    # Scan left edge
     ref_left = small.getpixel((0, (top + bottom) // 2))
     while left < max_trim_x and (right - left) > 48:
         col = small.crop((left, top, left + 1, bottom))
@@ -202,7 +251,6 @@ def auto_trim_borders(img: Image.Image, tolerance: int = 16) -> tuple[Image.Imag
         else:
             break
 
-    # Scan right edge
     ref_right = small.getpixel((sw - 1, (top + bottom) // 2))
     while (sw - right) < max_trim_x and (right - left) > 48:
         col = small.crop((right - 1, top, right, bottom))
@@ -231,6 +279,93 @@ def auto_trim_borders(img: Image.Image, tolerance: int = 16) -> tuple[Image.Imag
 
     cropped = rgb.crop((px_left, px_top, px_right, px_bottom))
     return cropped, {"x": nx, "y": ny, "w": nw, "h": nh, "trimmed": True}
+
+
+def trim_ai_watermark_corner(img: Image.Image) -> Image.Image:
+    """Remove bottom watermark banner strip (e.g. AI generation badges) cleanly."""
+    rgb = img.convert("RGB")
+    w, h = rgb.size
+    if h < 240:
+        return rgb
+    return rgb.crop((0, 0, w, int(h * 0.93)))
+
+
+def generate_panel_subcrops(img: Image.Image, max_crops: int = 3) -> list[tuple[str, Image.Image]]:
+    """
+    Split a full manga page or illustration into high-signal sub-crops for redundant visual search.
+    """
+    rgb = img.convert("RGB")
+    w, h = rgb.size
+    if min(w, h) < 220 or max_crops <= 0:
+        return []
+
+    gray = rgb.convert("L")
+    scale = min(1.0, 480.0 / max(w, h))
+    sw = max(32, int(round(w * scale)))
+    sh = max(32, int(round(h * scale)))
+    small_gray = gray.resize((sw, sh), Image.Resampling.BILINEAR)
+
+    gutter_rows: list[bool] = []
+    for y in range(sh):
+        row = small_gray.crop((0, y, sw, y + 1))
+        st = ImageStat.Stat(row)
+        lo, hi = st.extrema[0]
+        gutter_rows.append(st.stddev[0] <= 8.0 and (hi - lo) <= 22)
+
+    bands: list[tuple[int, int]] = []
+    in_run = False
+    band_start = 0
+    gutter_start = 0
+    min_gutter_run = 4
+
+    for y, is_g in enumerate(gutter_rows):
+        if is_g:
+            if not in_run:
+                in_run = True
+                gutter_start = y
+        else:
+            if in_run and (y - gutter_start) >= min_gutter_run:
+                if gutter_start > band_start:
+                    bands.append((band_start, gutter_start))
+                band_start = y
+            in_run = False
+    if band_start < sh:
+        end_y = gutter_start if (in_run and (sh - gutter_start) >= min_gutter_run) else sh
+        if end_y > band_start:
+            bands.append((band_start, end_y))
+
+    candidates: list[tuple[str, Image.Image]] = []
+    panel_boxes: list[tuple[float, int, Image.Image]] = []
+    for b0, b1 in bands:
+        area_frac = (b1 - b0) / sh
+        if area_frac < 0.14 or area_frac > 0.85:
+            continue
+        py0 = max(0, int(round(b0 / sh * h)))
+        py1 = min(h, int(round(b1 / sh * h)))
+        if (py1 - py0) < 180 or w < 180:
+            continue
+        band_std = ImageStat.Stat(small_gray.crop((0, b0, sw, b1))).stddev[0]
+        if band_std < 14.0:
+            continue
+        panel_boxes.append((band_std * area_frac, py0, rgb.crop((0, py0, w, py1))))
+
+    if len(panel_boxes) >= 2:
+        panel_boxes.sort(key=lambda item: -item[0])
+        for idx, (_, _, crop_img) in enumerate(panel_boxes[:2], start=1):
+            candidates.append((f"panel_{idx}", crop_img))
+    elif h / max(1, w) >= 1.25:
+        candidates.append(("upper_half", rgb.crop((0, 0, w, int(h * 0.55)))))
+        candidates.append(("lower_half", rgb.crop((0, int(h * 0.45), w, h))))
+    else:
+        candidates.append(("top_half", rgb.crop((0, 0, w, int(h * 0.54)))))
+        candidates.append(("bottom_left", rgb.crop((0, int(h * 0.46), int(w * 0.58), h))))
+        candidates.append(("bottom_right", rgb.crop((int(w * 0.42), int(h * 0.46), w, h))))
+
+    if len(candidates) < max_crops and h >= 240:
+        candidates.append(("watermark_trimmed", trim_ai_watermark_corner(rgb)))
+
+    valid = [(name, c) for name, c in candidates if min(c.size) >= 160]
+    return valid[:max_crops]
 
 
 def prepare_search_image(img: Image.Image, max_side: int = 1600, quality: int = 90) -> bytes:

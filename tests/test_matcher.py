@@ -188,3 +188,78 @@ def test_sc_tc_not_counted_as_two_queries_and_ocr_beats_yandex_noise():
     assert "多组画面文字交叉印证" in right_reasons
     assert right_score > wrong_score + 20.0
 
+
+def test_author_catalog_expansion_and_fallback_tag_recall():
+    class AuthorExpandJmClient:
+        async def search(self, query: str, cfg: AppConfig, page: int = 1):
+            if "ワンショット" in query:
+                return [
+                    {
+                        "album_id": "642677",
+                        "title": "一發入魂屈服的幼犬 [メツブシ] ワンショットアンダーパピー",
+                        "author": "メツブシ",
+                        "category": "單行本",
+                        "tags": [],
+                    }
+                ]
+            if query == "メツブシ":
+                return [
+                    {
+                        "album_id": "1090172",
+                        "title": "[メツブシ] デコ×デコ【デジタル特裝版】",
+                        "author": "メツブシ",
+                        "category": "單行本",
+                        "tags": ["雙馬尾"],
+                    }
+                ]
+            if "女僕" in query:
+                return [
+                    {
+                        "album_id": "1474680",
+                        "title": "[Amiyako]偷啃被發現，隻好用特殊服務補償了QAQ [AI Generated]",
+                        "author": "Amiyako",
+                        "tags": ["女僕", "獸耳"],
+                    }
+                ]
+            return []
+
+        async def get_album_detail(self, album_id: str, cfg: AppConfig):
+            return None
+
+    # 1. Author catalog expansion pulls sibling tankobon 1090172 when initial query hits 642677
+    auto_q = [ExtractedClue(query="ワンショットアンダーパピー", kind="title", weight=1.5, source_engine="saucenao")]
+    all_c = [
+        *auto_q,
+        ExtractedClue(query="デコ×デコ", kind="title", weight=1.35, source_engine="yandex"),
+    ]
+    cands = asyncio.run(
+        match_clues_to_jm(
+            auto_queries=auto_q,
+            all_clues=all_c,
+            hits=[UpstreamHit(engine="yandex", title="デコ×デコ")],
+            jm_client=AuthorExpandJmClient(),  # type: ignore[arg-type]
+            cfg=AppConfig(),
+            expand_authors=True,
+        )
+    )
+    ids = [c.album_id for c in cands]
+    assert "642677" in ids
+    assert "1090172" in ids
+
+    # 2. Fallback tag recall activates when primary queries yield nothing, marking is_fallback and 特征推测
+    fb_cands = asyncio.run(
+        match_clues_to_jm(
+            auto_queries=[ExtractedClue(query="完全不存在的词", kind="title", weight=0.9, source_engine="ocr")],
+            all_clues=[],
+            hits=[],
+            jm_client=AuthorExpandJmClient(),  # type: ignore[arg-type]
+            cfg=AppConfig(),
+            fallback_tag_queries=["女僕 獸耳"],
+        )
+    )
+    assert len(fb_cands) == 1
+    assert fb_cands[0].album_id == "1474680"
+    assert fb_cands[0].is_fallback is True
+    assert fb_cands[0].score <= 52.0
+    assert fb_cands[0].match_reasons[0] == "特征推测"
+

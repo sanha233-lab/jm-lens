@@ -1,0 +1,365 @@
+"""Dual-protocol (OpenAI-compatible + Gemini) VLM visual detective & clue synthesizer."""
+
+from __future__ import annotations
+
+import base64
+import json
+import re
+import time
+from typing import Any
+
+import httpx
+
+from app.config import AppConfig
+from app.engines.models import EngineResult, UpstreamHit
+from app.image_utils import load_image_from_bytes, prepare_search_image
+
+VISUAL_DETECTIVE_PROMPT = """你是资深日漫/同人本/商业单行本识图与元数据侦探。
+仔细观察这张漫画/插画截图，提取一切可用于检索 **禁漫（JMComic）** 的关键线索，严格仅输出一个 JSON 对象，不要附加任何解释或 Markdown：
+{
+  "title_guesses": ["最可能的日文或中文书名（最多2个，无把握留空）"],
+  "author_guesses": ["若画风/水印/署名明显可辨识出画师或社团名，填入，否则空数组"],
+  "ip_or_fandom": "若为明确二次同人（如 艦これ / 原神 / 碧藍檔案 / DeepSeek娘 等），填精准作品或IP名，否则空字符串",
+  "character_names": ["画面中辨识度高或台词明确提到的角色名（如 電 / シエスタ / 優奈）"],
+  "key_dialogue_or_watermarks": ["核心标题文字、特有台词或水印文字（忽略时间、电量、页码等手机界面图标）"],
+  "jm_search_queries": ["按精确度排序的 2~4 个最适合直接搜索 JMComic 的关键词（优先日文原名/画师/独有角色名，不要太长）"],
+  "fallback_jm_tags": ["2~4 个高辨识度中文标签，用于兜底召回，如 女僕 / 獸耳 / 雙馬尾 / 巨乳 / 連褲襪 / 制服 / AI繪圖"],
+  "has_ai_watermark": false
+}"""
+
+SYNTHESIZE_PROMPT_TMPL = """你正在汇总多个外站识图引擎（Yandex/Bing/Google Lens/Baidu/SauceNAO/E-Hentai/OCR）返回的结果，为禁漫（JMComic）精确反查清洗并还原线索。
+已知外站结果摘要：
+{hits_text}
+
+请结合画面本身和以上外站标题（重点处理其中的罗马音、英文、混乱空格、泰文噪点或同人系列名，将其准确还原成对应的日文原名/汉字原名与画师/社团名），严格仅输出一个 JSON 对象：
+{{
+  "japanese_titles": ["还原出的精准日文原名/汉字书名（如 魔砲少女シエスタ、冷たい微熱、デコ×デコ）"],
+  "traditional_chinese_titles": ["对应的繁体中文书名（如有）"],
+  "authors_or_circles": ["还原出的精准画师名或社团名（如 まゃ～吾郎、メツブシ、鉄山かや、Amiyako）"],
+  "ip_or_characters": ["相关原作IP或角色名"],
+  "fallback_jm_tags": ["2~4 个用于最后兜底召回的繁体标签（如 獸耳 女僕 AI繪圖）"]
+}}"""
+
+
+def _parse_vlm_json(raw_text: str) -> dict[str, Any]:
+    """Extract and parse a JSON object from VLM text, stripping code fences if needed."""
+    text = (raw_text or "").strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```[a-zA-Z0-9_-]*\s*", "", text)
+        text = re.sub(r"\s*```$", "", text)
+    try:
+        obj = json.loads(text)
+        return obj if isinstance(obj, dict) else {}
+    except Exception:
+        pass
+    m = re.search(r"\{[\s\S]*\}", text)
+    if not m:
+        return {}
+    try:
+        obj = json.loads(m.group(0))
+        return obj if isinstance(obj, dict) else {}
+    except Exception:
+        return {}
+
+
+def _build_openai_payload(model: str, prompt: str, img_b64: str | None = None) -> dict[str, Any]:
+    content: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
+    if img_b64:
+        content.append(
+            {
+                "type": "image_url",
+                "image_url": {"url": f"data:image/jpeg;base64,{img_b64}"},
+            }
+        )
+    return {
+        "model": model or "gpt-4o-mini",
+        "messages": [{"role": "user", "content": content}],
+        "temperature": 0.15,
+        "max_tokens": 900,
+    }
+
+
+def _build_gemini_payload(prompt: str, img_b64: str | None = None) -> dict[str, Any]:
+    parts: list[dict[str, Any]] = [{"text": prompt}]
+    if img_b64:
+        parts.append({"inline_data": {"mime_type": "image/jpeg", "data": img_b64}})
+    return {
+        "contents": [{"role": "user", "parts": parts}],
+        "generationConfig": {"temperature": 0.15, "maxOutputTokens": 900},
+    }
+
+
+async def _call_vlm_text(prompt: str, image_bytes: bytes | None, cfg: AppConfig) -> str:
+    api_key = cfg.vlm_api_key.strip()
+    if not api_key:
+        return ""
+
+    img_b64: str | None = None
+    if image_bytes:
+        try:
+            img = load_image_from_bytes(image_bytes)
+            compressed = prepare_search_image(img, max_side=1280, quality=86)
+        except Exception:
+            compressed = image_bytes
+        img_b64 = base64.b64encode(compressed).decode("ascii")
+
+    proxy = cfg.resolve_proxy()
+    timeout = max(20, min(60, int(cfg.request_timeout)))
+    model = (cfg.vlm_model or "").strip() or ("gemini-2.5-flash" if cfg.vlm_provider == "gemini" else "gpt-4o-mini")
+    base = (cfg.vlm_base_url or "").strip().rstrip("/")
+
+    async with httpx.AsyncClient(proxy=proxy, timeout=timeout, follow_redirects=True) as client:
+        if cfg.vlm_provider == "gemini":
+            root = base or "https://generativelanguage.googleapis.com/v1beta"
+            if "/v1" not in root:
+                root = f"{root}/v1beta"
+            url = f"{root}/models/{model}:generateContent"
+            resp = await client.post(
+                url,
+                params={"key": api_key},
+                headers={"Content-Type": "application/json"},
+                json=_build_gemini_payload(prompt, img_b64),
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            cands = data.get("candidates") or []
+            if not cands:
+                return ""
+            parts = ((cands[0].get("content") or {}).get("parts")) or []
+            return "".join(str(p.get("text") or "") for p in parts).strip()
+
+        # OpenAI-compatible protocol
+        if not base:
+            base = "https://api.openai.com/v1"
+        url = base if base.endswith("/chat/completions") else f"{base}/chat/completions"
+        resp = await client.post(
+            url,
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+            },
+            json=_build_openai_payload(model, prompt, img_b64),
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        choices = data.get("choices") or []
+        if not choices:
+            return ""
+        msg = choices[0].get("message") or {}
+        return str(msg.get("content") or "").strip()
+
+
+def _clean_str_list(val: Any) -> list[str]:
+    if not isinstance(val, list):
+        return []
+    out: list[str] = []
+    for item in val:
+        s = str(item or "").strip()
+        if s and len(s) >= 2 and s not in out:
+            out.append(s)
+    return out
+
+
+async def search_vlm_visual(image_bytes: bytes, cfg: AppConfig) -> EngineResult:
+    """Analyze the input image directly using user-configured VLM."""
+    start = time.perf_counter()
+    if not cfg.vlm_api_key.strip():
+        return EngineResult(
+            engine="vlm",
+            status="skipped",
+            elapsed_ms=0,
+            hint="未配置 VLM API Key（可在设置中填写后解锁多模态识图）",
+        )
+
+    try:
+        raw_text = await _call_vlm_text(VISUAL_DETECTIVE_PROMPT, image_bytes, cfg)
+        parsed = _parse_vlm_json(raw_text)
+        elapsed = int((time.perf_counter() - start) * 1000)
+
+        hits: list[UpstreamHit] = []
+        authors = _clean_str_list(parsed.get("author_guesses"))
+        primary_author = authors[0] if authors else ""
+        fallback_tags = _clean_str_list(parsed.get("fallback_jm_tags"))
+        has_wm = bool(parsed.get("has_ai_watermark"))
+        ip = str(parsed.get("ip_or_fandom") or "").strip()
+        chars = _clean_str_list(parsed.get("character_names"))
+        shared_extra = {
+            "fallback_jm_tags": fallback_tags,
+            "has_ai_watermark": has_wm,
+            "ip_or_fandom": ip,
+            "character_names": chars,
+        }
+
+        seen: set[str] = set()
+        for t in _clean_str_list(parsed.get("title_guesses")) + _clean_str_list(parsed.get("jm_search_queries")):
+            if t.casefold() in seen:
+                continue
+            seen.add(t.casefold())
+            hits.append(
+                UpstreamHit(
+                    engine="vlm",
+                    title=t,
+                    author=primary_author,
+                    material=ip,
+                    characters=", ".join(chars[:3]),
+                    similarity=90.0,
+                    source_site="VLM 书名/精准线索推理",
+                    extra=shared_extra,
+                )
+            )
+
+        for a in authors:
+            if a.casefold() in seen:
+                continue
+            seen.add(a.casefold())
+            hits.append(
+                UpstreamHit(
+                    engine="vlm",
+                    title=a,
+                    author=a,
+                    similarity=88.0,
+                    source_site="VLM 画师识别",
+                    extra=shared_extra,
+                )
+            )
+
+        if ip and chars:
+            combo = f"{ip} {chars[0]}"
+            if combo.casefold() not in seen:
+                seen.add(combo.casefold())
+                hits.append(
+                    UpstreamHit(
+                        engine="vlm",
+                        title=combo,
+                        material=ip,
+                        characters=chars[0],
+                        similarity=84.0,
+                        source_site="VLM 作品+角色识别",
+                        extra=shared_extra,
+                    )
+                )
+
+        for kw in _clean_str_list(parsed.get("key_dialogue_or_watermarks"))[:3]:
+            if kw.casefold() in seen or len(kw) < 2:
+                continue
+            seen.add(kw.casefold())
+            hits.append(
+                UpstreamHit(
+                    engine="vlm",
+                    title=kw,
+                    similarity=80.0,
+                    source_site="VLM 台词/水印识别",
+                    extra=shared_extra,
+                )
+            )
+
+        if not hits and fallback_tags:
+            hits.append(
+                UpstreamHit(
+                    engine="vlm",
+                    title=" ".join(fallback_tags[:3]),
+                    similarity=68.0,
+                    source_site="VLM 画面特征推测",
+                    tags=fallback_tags,
+                    extra=shared_extra,
+                )
+            )
+
+        return EngineResult(
+            engine="vlm",
+            status="ok" if hits else "empty",
+            elapsed_ms=elapsed,
+            hits=hits[:10],
+        )
+    except Exception as exc:
+        elapsed = int((time.perf_counter() - start) * 1000)
+        return EngineResult(
+            engine="vlm",
+            status="error",
+            elapsed_ms=elapsed,
+            error_message=f"VLM 调用失败: {str(exc)[:110]}",
+            hint="请检查设置中的 VLM 协议、Base URL、Key 与模型名",
+        )
+
+
+async def synthesize_clues_with_vlm(
+    image_bytes: bytes,
+    raw_hits: list[UpstreamHit],
+    cfg: AppConfig,
+) -> tuple[list[UpstreamHit], list[str]]:
+    """Use VLM to normalize multi-engine Romaji/English hits into JP titles, authors, and fallback tags."""
+    if not cfg.vlm_api_key.strip() or not raw_hits:
+        return [], []
+
+    lines: list[str] = []
+    for h in raw_hits[:25]:
+        t = (h.title_jp or h.title or "").strip()
+        if not t:
+            continue
+        extra_bits = []
+        if h.author:
+            extra_bits.append(f"author={h.author}")
+        if h.url:
+            extra_bits.append(h.url[:65])
+        lines.append(f"[{h.engine}] {t}" + (f" ({', '.join(extra_bits)})" if extra_bits else ""))
+    if not lines:
+        return [], []
+
+    prompt = SYNTHESIZE_PROMPT_TMPL.format(hits_text="\n".join(lines))
+    try:
+        raw_text = await _call_vlm_text(prompt, image_bytes, cfg)
+        parsed = _parse_vlm_json(raw_text)
+    except Exception:
+        return [], []
+
+    authors = _clean_str_list(parsed.get("authors_or_circles"))
+    primary_author = authors[0] if authors else ""
+    fallback_tags = _clean_str_list(parsed.get("fallback_jm_tags"))
+
+    out_hits: list[UpstreamHit] = []
+    seen: set[str] = set()
+    for t in _clean_str_list(parsed.get("japanese_titles")) + _clean_str_list(parsed.get("traditional_chinese_titles")):
+        if t.casefold() in seen:
+            continue
+        seen.add(t.casefold())
+        out_hits.append(
+            UpstreamHit(
+                engine="vlm",
+                title=t,
+                title_jp=t,
+                author=primary_author,
+                similarity=93.0,
+                source_site="VLM 跨引擎原名归并",
+                extra={"fallback_jm_tags": fallback_tags},
+            )
+        )
+
+    for a in authors:
+        if a.casefold() in seen:
+            continue
+        seen.add(a.casefold())
+        out_hits.append(
+            UpstreamHit(
+                engine="vlm",
+                title=a,
+                author=a,
+                similarity=90.0,
+                source_site="VLM 跨引擎画师归并",
+            )
+        )
+
+    return out_hits, fallback_tags
+
+
+async def test_vlm_connection(cfg: AppConfig) -> dict[str, Any]:
+    """Quick connectivity check for configured VLM endpoint."""
+    t0 = time.perf_counter()
+    if not cfg.vlm_api_key.strip():
+        return {"ok": False, "latency_ms": 0, "message": "未填写 VLM API Key"}
+    try:
+        txt = await _call_vlm_text('Reply ONLY with JSON {"ok": true}.', None, cfg)
+        ms = int((time.perf_counter() - t0) * 1000)
+        return {"ok": bool(txt), "latency_ms": ms, "message": f"响应正常 ({cfg.vlm_provider}/{cfg.vlm_model})"}
+    except Exception as exc:
+        ms = int((time.perf_counter() - t0) * 1000)
+        return {"ok": False, "latency_ms": ms, "message": str(exc)[:120]}

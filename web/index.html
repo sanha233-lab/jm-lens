@@ -161,6 +161,26 @@
                   <span class="engine-name">本地 OCR</span>
                   <span class="engine-meta" data-meta="ocr"></span>
                 </button>
+                <button type="button" class="engine-pill active" data-engine="bing">
+                  <span class="engine-dot"></span>
+                  <span class="engine-name">Bing 视觉</span>
+                  <span class="engine-meta" data-meta="bing"></span>
+                </button>
+                <button type="button" class="engine-pill active" data-engine="baidu">
+                  <span class="engine-dot"></span>
+                  <span class="engine-name">百度识图</span>
+                  <span class="engine-meta" data-meta="baidu"></span>
+                </button>
+                <button type="button" class="engine-pill active" data-engine="vlm">
+                  <span class="engine-dot"></span>
+                  <span class="engine-name">VLM 大脑</span>
+                  <span class="engine-meta" data-meta="vlm"></span>
+                </button>
+                <button type="button" class="engine-pill active" data-engine="google_lens">
+                  <span class="engine-dot"></span>
+                  <span class="engine-name">Google Lens</span>
+                  <span class="engine-meta" data-meta="google_lens"></span>
+                </button>
                 <button type="button" class="engine-pill active" data-engine="saucenao">
                   <span class="engine-dot"></span>
                   <span class="engine-name">SauceNAO</span>
@@ -181,6 +201,13 @@
                   <span class="engine-name">IQDB</span>
                   <span class="engine-meta" data-meta="iqdb"></span>
                 </button>
+              </div>
+              <div class="mode-switch-row">
+                <span class="section-sub">冗余深度</span>
+                <div class="mode-pill-group" id="searchModeSwitch">
+                  <button type="button" class="mode-pill active" data-mode="deep" title="第1波快搜后自动启动Google Lens/多分格/VLM二轮扩搜">深度冗余</button>
+                  <button type="button" class="mode-pill" data-mode="fast" title="仅运行单波全引擎并发，最快返回">极速</button>
+                </div>
               </div>
             </div>
 
@@ -213,6 +240,11 @@
                 <div class="step-item" data-step="jm">
                   <span class="step-dot"></span>
                   <span>3. 禁漫反查</span>
+                </div>
+                <span class="step-sep">›</span>
+                <div class="step-item" data-step="deep">
+                  <span class="step-dot"></span>
+                  <span>4. 深度扩搜</span>
                 </div>
                 <span id="pipelineStatusText" class="pipeline-status-text"></span>
               </div>
@@ -251,19 +283,19 @@
                   </svg>
                 </div>
                 <h2>把截图丢进来，自动找出对应禁漫车牌</h2>
-                <p>先并发询问 SauceNAO、E-Hentai、ASCII2D 与 IQDB，自动清洗日文/英文同人标题与繁简变体后，精准匹配禁漫站内漫画。</p>
+                <p>并发融合 Yandex、本地 OCR、Google Lens、Bing、百度、SauceNAO、E-Hentai 与可选 VLM 大脑，自动裁边分格并还原日文原名后精准反查禁漫。</p>
                 <div class="empty-tips-grid">
                   <div class="tip-card">
-                    <strong>1. 框选单格更准</strong>
-                    <span>整页多格漫画或手机长截图，框选其中清晰一格或点「自动去黑边」</span>
+                    <strong>1. 智能去黑边与分格</strong>
+                    <span>默认开启双波深度冗余扩搜，手机长截图自动切 UI 条并对局部单格并发复检</span>
                   </div>
                   <div class="tip-card">
-                    <strong>2. 点击线索微调</strong>
-                    <span>若汉化组改名导致自动匹配偏差，可点击上方提取的画师或日文关键词一键重搜</span>
+                    <strong>2. 跨站日文原名归并</strong>
+                    <span>自动把罗马音/英文结果还原成日文原名并扩散画师目录；也可点上方线索一键微调</span>
                   </div>
                   <div class="tip-card">
-                    <strong>3. 配好代理与 Key</strong>
-                    <span>右上角/左下角进入「设置」检查系统代理与可选 SauceNAO API Key</span>
+                    <strong>3. 选填 VLM 侦探大脑</strong>
+                    <span>左下角「设置」填入 OpenAI 兼容或 Gemini Key，可显著提升二创与无线索图识别率</span>
                   </div>
                 </div>
               </div>
@@ -279,6 +311,10 @@
                 <button type="button" class="filter-chip active" data-filter="all">全部引擎</button>
                 <button type="button" class="filter-chip" data-filter="yandex">Yandex</button>
                 <button type="button" class="filter-chip" data-filter="ocr">本地 OCR</button>
+                <button type="button" class="filter-chip" data-filter="bing">Bing</button>
+                <button type="button" class="filter-chip" data-filter="baidu">百度识图</button>
+                <button type="button" class="filter-chip" data-filter="vlm">VLM 大脑</button>
+                <button type="button" class="filter-chip" data-filter="google_lens">Google Lens</button>
                 <button type="button" class="filter-chip" data-filter="saucenao">SauceNAO</button>
                 <button type="button" class="filter-chip" data-filter="ehentai">E-Hentai</button>
                 <button type="button" class="filter-chip" data-filter="ascii2d">ASCII2D</button>
@@ -350,7 +386,25 @@
       </div>
 
       <div class="setting-group">
-        <h3>上游识图凭据</h3>
+        <h3>VLM 多模态侦探大脑（可选）</h3>
+        <label class="field-label">接口协议</label>
+        <select id="cfgVlmProvider" class="select-input">
+          <option value="openai">OpenAI 兼容接口 (GPT / Qwen-VL / DeepSeek / 硅基流动)</option>
+          <option value="gemini">Google Gemini 原生协议</option>
+        </select>
+
+        <label class="field-label" style="margin-top:10px;">Base URL / 接口基址</label>
+        <input id="cfgVlmBaseUrl" type="text" class="text-input" placeholder="https://api.openai.com/v1 或自定义中转地址" />
+
+        <label class="field-label" style="margin-top:10px;">API Key（留空自动跳过 VLM）</label>
+        <input id="cfgVlmApiKey" type="password" class="text-input" placeholder="sk-... 或 AIza..." />
+
+        <label class="field-label" style="margin-top:10px;">模型名称</label>
+        <input id="cfgVlmModel" type="text" class="text-input" placeholder="gpt-4o-mini / gemini-2.5-flash / Qwen2.5-VL..." />
+      </div>
+
+      <div class="setting-group">
+        <h3>上游识图凭据与本机浏览器</h3>
         <label class="field-label">SauceNAO API Key（选填，填后大幅提高额度）</label>
         <input id="cfgSaucenaoKey" type="password" class="text-input" placeholder="可选：粘贴你的 SauceNAO API Key" />
 
@@ -366,11 +420,20 @@
           <span>ASCII2D 启用特征检索 (Bovw，更适合裁剪/黑白漫)</span>
           <input id="cfgAscii2dBovw" type="checkbox" />
         </label>
+
+        <label class="field-label" style="margin-top:10px;">Google Lens 本机浏览器路径（留空自动查找 Edge / Chrome）</label>
+        <input id="cfgBrowserExe" type="text" class="text-input" placeholder="留空自动检测 msedge.exe / chrome.exe" />
       </div>
 
       <div class="setting-group">
         <h3>禁漫反查与输出格式</h3>
-        <label class="field-label">一键复制车牌号格式</label>
+        <label class="field-label">默认识图冗余深度</label>
+        <select id="cfgSearchMode" class="select-input">
+          <option value="deep">深度冗余（第1波+Google Lens+多分格+VLM）</option>
+          <option value="fast">极速模式（仅第1波并发）</option>
+        </select>
+
+        <label class="field-label" style="margin-top:10px;">一键复制车牌号格式</label>
         <select id="cfgCopyFormat" class="select-input">
           <option value="digits">纯数字 (例如 422866)</option>
           <option value="jm_prefix">带前缀 (例如 JM422866)</option>
@@ -392,7 +455,7 @@
           <button type="button" id="testConnBtn" class="btn btn-secondary btn-xs">立即测试</button>
         </div>
         <div id="diagResults" class="diag-results">
-          <div class="diag-placeholder">点击「立即测试」验证代理、禁漫接口及四大识图站连通性</div>
+          <div class="diag-placeholder">点击「立即测试」验证代理、禁漫接口、全部识图引擎与可选 VLM 连通性</div>
         </div>
       </div>
     </div>

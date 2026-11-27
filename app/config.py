@@ -16,10 +16,14 @@ from app.paths import get_data_dir
 DEFAULT_ENGINES: dict[str, bool] = {
     "yandex": True,
     "ocr": True,
+    "google_lens": True,
+    "bing": True,
+    "baidu": True,
     "saucenao": True,
     "ehentai": True,
     "ascii2d": True,
     "iqdb": True,
+    "vlm": True,
 }
 
 
@@ -72,6 +76,12 @@ class AppConfig(BaseModel):
     copy_format: Literal["digits", "jm_prefix"] = "digits"
     jm_web_base: str = "https://18comic.vip"
     request_timeout: int = Field(default=25, ge=5, le=120)
+    search_mode: Literal["deep", "fast"] = "deep"
+    vlm_provider: Literal["openai", "gemini"] = "openai"
+    vlm_base_url: str = "https://api.openai.com/v1"
+    vlm_api_key: str = ""
+    vlm_model: str = "gpt-4o-mini"
+    browser_executable: str = ""
 
     @field_validator("engines", mode="before")
     @classmethod

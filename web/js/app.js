@@ -3,6 +3,10 @@
 const ENGINE_LABELS = {
   yandex: "Yandex",
   ocr: "本地 OCR",
+  bing: "Bing 视觉",
+  baidu: "百度识图",
+  vlm: "VLM 大脑",
+  google_lens: "Google Lens",
   saucenao: "SauceNAO",
   ehentai: "E-Hentai",
   ascii2d: "ASCII2D",
@@ -14,7 +18,19 @@ const state = {
   selectedFile: null,
   selectedImageUrl: null,
   sourceLabel: "",
-  activeEngines: { yandex: true, ocr: true, saucenao: true, ehentai: true, ascii2d: true, iqdb: true },
+  activeEngines: {
+    yandex: true,
+    ocr: true,
+    bing: true,
+    baidu: true,
+    vlm: true,
+    google_lens: true,
+    saucenao: true,
+    ehentai: true,
+    ascii2d: true,
+    iqdb: true,
+  },
+  searchMode: "deep",
   searching: false,
   currentEs: null,
   engineResults: {},
@@ -156,7 +172,7 @@ async function handleAutoTrim() {
 /* ---------------- Search Pipeline & SSE ---------------- */
 
 function setStepperStage(stageName, text = "") {
-  const order = ["upstream", "clues", "jm"];
+  const order = ["upstream", "clues", "jm", "deep"];
   const idx = order.indexOf(stageName);
   document.querySelectorAll("#pipelineStepper .step-item").forEach((el) => {
     const step = el.dataset.step;
@@ -237,23 +253,31 @@ function renderCluesChips(clues) {
   });
 }
 
-function renderJmCandidates(candidates) {
+function renderJmCandidates(candidates, opts = {}) {
   state.jmCandidates = candidates || [];
   $("jmCountPill").textContent = String(state.jmCandidates.length);
-  showJmSkeleton(false);
 
   const grid = $("jmResultsGrid");
   const empty = $("jmEmptyState");
+  const isPartialWave = Boolean(opts.wave === 1 && !opts.is_final);
 
   if (!state.jmCandidates.length) {
+    if (isPartialWave) {
+      grid.classList.add("hidden");
+      empty.classList.add("hidden");
+      showJmSkeleton(true);
+      return;
+    }
+    showJmSkeleton(false);
     grid.classList.add("hidden");
     empty.classList.remove("hidden");
     empty.querySelector("h2").textContent = "暂未直接匹配到禁漫本子";
     empty.querySelector("p").textContent =
-      "可以点击上方提取的画师/日文线索微调搜索，或切换到「外站原始结果」查看 SauceNAO / E-Hentai 原始标题后手动精简关键词。";
+      "可以点击上方提取的画师/日文线索微调搜索，或切换到「外站原始结果」查看 Google Lens / Yandex / E-Hentai 原始标题后手动精简关键词。";
     return;
   }
 
+  showJmSkeleton(false);
   empty.classList.add("hidden");
   grid.classList.remove("hidden");
   grid.innerHTML = state.jmCandidates.map((c) => buildJmCardHtml(c)).join("");
@@ -269,7 +293,7 @@ function buildJmCardHtml(c) {
   const tags = (c.tags || []).slice(0, 4);
 
   return `
-    <article class="jm-card" data-album-id="${escapeHtml(c.album_id)}">
+    <article class="jm-card ${c.is_fallback ? "is-fallback" : ""}" data-album-id="${escapeHtml(c.album_id)}">
       <div class="jm-cover-box" data-zoom-src="${escapeHtml(c.cover_url)}">
         <img src="${escapeHtml(c.cover_url)}" alt="${escapeHtml(c.title)}" loading="lazy"
              onerror="this.style.display='none';" />
@@ -297,7 +321,7 @@ function buildJmCardHtml(c) {
         </div>
         ${c.matched_queries && c.matched_queries.length ? `<div class="jm-clue-hit" title="命中线索: ${escapeHtml(c.matched_queries.join(" / "))}">命中线索: ${escapeHtml(c.matched_queries[0])}</div>` : ""}
         <div class="jm-reasons">
-          ${reasons.map((r) => `<span class="reason-tag">${escapeHtml(r)}</span>`).join("")}
+          ${reasons.map((r) => `<span class="${r === "特征推测" ? "fallback-tag" : "reason-tag"}">${escapeHtml(r)}</span>`).join("")}
           ${tags.map((t) => `<span class="plain-tag">${escapeHtml(t)}</span>`).join("")}
         </div>
       </div>
@@ -498,6 +522,7 @@ async function runImageSearch() {
       autoTrim: false,
       engines: state.activeEngines,
       sourceLabel: state.sourceLabel,
+      searchMode: state.searchMode,
     });
 
     state.currentEs = ApiClient.streamSearch(startRes.job_id, {
@@ -514,7 +539,7 @@ async function runImageSearch() {
         renderCluesChips(state.clues);
       },
       jm_done: (data) => {
-        renderJmCandidates(data.candidates || []);
+        renderJmCandidates(data.candidates || [], { wave: data.wave, is_final: data.is_final });
       },
       complete: (payload) => {
         state.searching = false;
@@ -710,14 +735,26 @@ function updateProxyIndicator(cfg) {
   }
 }
 
+function updateSearchModeSwitch() {
+  document.querySelectorAll("#searchModeSwitch .mode-pill").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.mode === state.searchMode);
+  });
+}
+
 function populateSettingsForm(cfg) {
   $("cfgProxyMode").value = cfg.proxy_mode || "system";
   $("cfgCustomProxy").value = cfg.custom_proxy || "";
   $("cfgJmUseProxy").checked = Boolean(cfg.jm_use_proxy);
+  $("cfgVlmProvider").value = cfg.vlm_provider || "openai";
+  $("cfgVlmBaseUrl").value = cfg.vlm_base_url || "https://api.openai.com/v1";
+  $("cfgVlmApiKey").value = cfg.vlm_api_key || "";
+  $("cfgVlmModel").value = cfg.vlm_model || "gpt-4o-mini";
   $("cfgSaucenaoKey").value = cfg.saucenao_api_key || "";
   $("cfgEhentaiCookies").value = cfg.ehentai_cookies || "";
   $("cfgUseExhentai").checked = Boolean(cfg.use_exhentai);
   $("cfgAscii2dBovw").checked = Boolean(cfg.ascii2d_bovw);
+  $("cfgBrowserExe").value = cfg.browser_executable || "";
+  $("cfgSearchMode").value = cfg.search_mode || "deep";
   $("cfgCopyFormat").value = cfg.copy_format || "digits";
   $("cfgJmWebBase").value = cfg.jm_web_base || "https://18comic.vip";
   $("cfgJmDomains").value = (cfg.jm_domains || []).join("\n");
@@ -748,10 +785,16 @@ async function saveSettings() {
       proxy_mode: $("cfgProxyMode").value,
       custom_proxy: $("cfgCustomProxy").value.trim(),
       jm_use_proxy: $("cfgJmUseProxy").checked,
+      vlm_provider: $("cfgVlmProvider").value,
+      vlm_base_url: $("cfgVlmBaseUrl").value.trim(),
+      vlm_api_key: $("cfgVlmApiKey").value.trim(),
+      vlm_model: $("cfgVlmModel").value.trim(),
       saucenao_api_key: $("cfgSaucenaoKey").value.trim(),
       ehentai_cookies: $("cfgEhentaiCookies").value.trim(),
       use_exhentai: $("cfgUseExhentai").checked,
       ascii2d_bovw: $("cfgAscii2dBovw").checked,
+      browser_executable: $("cfgBrowserExe").value.trim(),
+      search_mode: $("cfgSearchMode").value,
       copy_format: $("cfgCopyFormat").value,
       jm_web_base: $("cfgJmWebBase").value.trim(),
       jm_domains: $("cfgJmDomains").value,
@@ -760,6 +803,8 @@ async function saveSettings() {
     };
     const updated = await ApiClient.saveConfig(patch);
     state.config = updated;
+    state.searchMode = updated.search_mode || "deep";
+    updateSearchModeSwitch();
     updateProxyIndicator(updated);
     populateSettingsForm(updated);
     if (state.jmCandidates.length) renderJmCandidates(state.jmCandidates);
@@ -889,6 +934,15 @@ async function initApp() {
     });
   });
 
+  // Search mode switch
+  document.querySelectorAll("#searchModeSwitch .mode-pill").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.searchMode = btn.dataset.mode === "fast" ? "fast" : "deep";
+      updateSearchModeSwitch();
+      ApiClient.saveConfig({ search_mode: state.searchMode }).catch(() => {});
+    });
+  });
+
   // Search triggers
   $("startSearchBtn").addEventListener("click", runImageSearch);
   $("manualJmBtn").addEventListener("click", () => runManualJmSearch());
@@ -979,7 +1033,9 @@ async function initApp() {
   try {
     const cfg = await ApiClient.getConfig();
     state.config = cfg;
-    if (cfg.engines) state.activeEngines = { ...cfg.engines };
+    if (cfg.engines) state.activeEngines = { ...state.activeEngines, ...cfg.engines };
+    state.searchMode = cfg.search_mode || "deep";
+    updateSearchModeSwitch();
     updateProxyIndicator(cfg);
     renderEnginePillsStatus(false);
   } catch (err) {

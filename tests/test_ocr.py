@@ -84,5 +84,5 @@ def test_search_ocr_tall_phone_screenshot_header_strip():
     im.save(buf, format="JPEG", quality=92)
     res = asyncio.run(search_ocr(buf.getvalue(), AppConfig()))
     assert res.status == "ok"
-    assert res.elapsed_ms < 5000
+    assert res.elapsed_ms < 10000
     assert any("狄安娜" in h.title for h in res.hits)

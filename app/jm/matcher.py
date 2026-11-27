@@ -269,8 +269,10 @@ async def match_clues_to_jm(
     favorite_ids: set[str] | None = None,
     max_candidates: int = 18,
     query_image_sig: dict[str, Any] | None = None,
+    expand_authors: bool = True,
+    fallback_tag_queries: list[str] | None = None,
 ) -> list[JmCandidate]:
-    """Query JMComic concurrently for top clues, enrich metadata, optionally rerank covers, and prune noise."""
+    """Query JMComic concurrently for clues, expand author catalogs, optionally rerank covers, and recall fallback tags."""
     fav_set = favorite_ids or set()
     sem = asyncio.Semaphore(3)
 
@@ -281,36 +283,45 @@ async def match_clues_to_jm(
             if m:
                 direct_ids.add(m.group(1))
 
-    async def _run_query(clue: ExtractedClue) -> tuple[ExtractedClue, list[dict[str, Any]]]:
+    async def _run_query_text(query_text: str) -> list[dict[str, Any]]:
         async with sem:
             for attempt in range(2):
                 try:
-                    rows = await asyncio.wait_for(
-                        jm_client.search(clue.query, cfg, page=1),
+                    return await asyncio.wait_for(
+                        jm_client.search(query_text, cfg, page=1),
                         timeout=max(12, cfg.request_timeout),
                     )
-                    return clue, rows
                 except Exception:
                     if attempt == 0:
                         await asyncio.sleep(0.25)
-            return clue, []
+            return []
+
+    async def _run_query(clue: ExtractedClue) -> tuple[ExtractedClue, list[dict[str, Any]]]:
+        rows = await _run_query_text(clue.query)
+        return clue, rows
 
     query_tasks = [_run_query(q) for q in auto_queries]
     query_results = await asyncio.gather(*query_tasks) if query_tasks else []
 
     by_id: dict[str, dict[str, Any]] = {}
     matched_queries_map: dict[str, list[str]] = {}
+    fallback_ids: set[str] = set()
 
-    for clue, rows in query_results:
-        for row in rows[:15]:
+    def _ingest_rows(query_label: str, rows: list[dict[str, Any]], limit: int = 15, is_fallback_row: bool = False) -> None:
+        for row in rows[:limit]:
             aid = str(row.get("album_id") or "").strip()
             if not aid:
                 continue
             if aid not in by_id:
                 by_id[aid] = dict(row)
                 matched_queries_map[aid] = []
-            if clue.query not in matched_queries_map[aid]:
-                matched_queries_map[aid].append(clue.query)
+                if is_fallback_row:
+                    fallback_ids.add(aid)
+            if query_label not in matched_queries_map[aid]:
+                matched_queries_map[aid].append(query_label)
+
+    for clue, rows in query_results:
+        _ingest_rows(clue.query, rows, limit=15, is_fallback_row=False)
 
     for aid in direct_ids:
         if aid not in by_id:
@@ -322,9 +333,6 @@ async def match_clues_to_jm(
             except Exception:
                 pass
 
-    if not by_id:
-        return []
-
     scoring_map: dict[str, ExtractedClue] = {}
     for c in [*all_clues, *auto_queries]:
         k = c.query.casefold()
@@ -332,17 +340,85 @@ async def match_clues_to_jm(
             scoring_map[k] = c
     scoring_clues = list(scoring_map.values())
 
-    preliminary: list[tuple[float, str]] = []
-    for aid, raw in by_id.items():
-        p_score, _ = score_candidate(
-            raw,
-            scoring_clues,
-            hits,
-            matched_queries_map.get(aid, []),
-            direct_id_hit=(aid in direct_ids),
-        )
-        preliminary.append((p_score, aid))
-    preliminary.sort(key=lambda item: item[0], reverse=True)
+    def _score_preliminary() -> list[tuple[float, str]]:
+        scored: list[tuple[float, str]] = []
+        for aid, raw in by_id.items():
+            p_score, _ = score_candidate(
+                raw,
+                scoring_clues,
+                hits,
+                matched_queries_map.get(aid, []),
+                direct_id_hit=(aid in direct_ids),
+            )
+            scored.append((p_score, aid))
+        scored.sort(key=lambda item: item[0], reverse=True)
+        return scored
+
+    preliminary = _score_preliminary()
+
+    # Author Catalog Expansion: discover sibling tankobon / chapters by confirmed authors
+    if expand_authors and by_id:
+        searched_norm = {to_simplified(q.query).casefold() for q in auto_queries}
+        author_candidates: list[str] = []
+        for clue in sorted(scoring_clues, key=lambda c: -c.weight):
+            if clue.kind in ("author", "circle") and clue.weight >= 0.85:
+                if to_simplified(clue.query).casefold() not in searched_norm and clue.query not in author_candidates:
+                    author_candidates.append(clue.query)
+
+        for p_score, aid in preliminary[:2]:
+            if p_score < 76.0:
+                continue
+            raw_cand = by_id[aid]
+            _, bracket_author, _ = strip_doujin_brackets(str(raw_cand.get("title") or ""))
+            cand_author = str(raw_cand.get("author") or "").strip() or bracket_author
+            if (
+                cand_author
+                and cand_author.lower() not in {"禁漫娘", "unknown", "无"}
+                and len(cand_author) >= 2
+                and to_simplified(cand_author).casefold() not in searched_norm
+                and cand_author not in author_candidates
+            ):
+                author_candidates.append(cand_author)
+
+        expand_list = author_candidates[:2]
+        if expand_list:
+            exp_results = await asyncio.gather(*[_run_query_text(a) for a in expand_list])
+            added_any = False
+            for a_name, rows in zip(expand_list, exp_results):
+                if rows:
+                    _ingest_rows(a_name, rows, limit=12, is_fallback_row=False)
+                    if a_name.casefold() not in scoring_map:
+                        scoring_map[a_name.casefold()] = ExtractedClue(
+                            query=a_name,
+                            kind="author",
+                            weight=0.95,
+                            source_engine="jm_expand",
+                            label="画师目录扩散",
+                        )
+                    added_any = True
+            if added_any:
+                scoring_clues = list(scoring_map.values())
+                preliminary = _score_preliminary()
+
+    # Fallback Tag Recall when exact title/author clues returned nothing strong
+    top_pre_score = preliminary[0][0] if preliminary else 0.0
+    if (not by_id or top_pre_score < 68.0) and fallback_tag_queries:
+        clean_fb: list[str] = []
+        for tq in fallback_tag_queries:
+            s = str(tq or "").strip()
+            if len(s) >= 2 and s not in clean_fb:
+                clean_fb.append(s)
+            if len(clean_fb) >= 2:
+                break
+        if clean_fb:
+            fb_results = await asyncio.gather(*[_run_query_text(q) for q in clean_fb])
+            for fq, rows in zip(clean_fb, fb_results):
+                _ingest_rows(fq, rows, limit=10, is_fallback_row=True)
+            if by_id:
+                preliminary = _score_preliminary()
+
+    if not by_id:
+        return []
 
     enrich_ids = [
         aid for _, aid in preliminary[:8]
@@ -394,6 +470,7 @@ async def match_clues_to_jm(
     candidates: list[JmCandidate] = []
     for aid, raw in by_id.items():
         m_queries = matched_queries_map.get(aid, [])
+        is_fb = aid in fallback_ids
         final_score, reasons = score_candidate(
             raw,
             scoring_clues,
@@ -406,6 +483,10 @@ async def match_clues_to_jm(
             final_score = round(min(100.0, final_score + bonus), 1)
             if vis_reason not in reasons:
                 reasons.insert(0, vis_reason)
+
+        if is_fb:
+            final_score = round(min(52.0, max(36.0, final_score)), 1)
+            reasons = ["特征推测", *[r for r in reasons if r != "特征推测"]]
 
         candidates.append(
             JmCandidate(
@@ -421,10 +502,11 @@ async def match_clues_to_jm(
                 cover_url=f"/api/jm/cover/{aid}",
                 web_url=build_jm_web_url(aid, cfg),
                 is_favorite=(aid in fav_set),
+                is_fallback=is_fb,
             )
         )
 
-    candidates.sort(key=lambda c: (-c.score, -len(c.matched_queries), c.album_id))
+    candidates.sort(key=lambda c: (-c.score, c.is_fallback, -len(c.matched_queries), c.album_id))
 
     if candidates and candidates[0].score >= 62.0:
         strong = [c for c in candidates if c.score >= 38.0]

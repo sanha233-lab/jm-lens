@@ -19,8 +19,16 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from app.config import AppConfig, ConfigManager, detect_system_proxy
-from app.engines.models import EngineResult, ExtractedClue, JmCandidate, SearchPayload
-from app.engines.orchestrator import ENGINE_ORDER, run_upstream_engines
+from app.engines.browser_helper import find_system_browser
+from app.engines.models import EngineResult, ExtractedClue, JmCandidate, SearchPayload, UpstreamHit
+from app.engines.orchestrator import (
+    ENGINE_ORDER,
+    WAVE1_ENGINES,
+    merge_engine_results,
+    run_deep_expansion,
+    run_upstream_engines,
+)
+from app.engines.vlm import synthesize_clues_with_vlm, test_vlm_connection
 from app.image_utils import (
     DEFAULT_USER_AGENT,
     auto_trim_borders,
@@ -35,6 +43,7 @@ from app.image_utils import (
 from app.jm.client import JmClientWrapper
 from app.jm.clue_extractor import extract_clues_from_engine_results
 from app.jm.matcher import build_jm_web_url, match_clues_to_jm, rank_manual_jm_results
+from app.jm.metadata_bridge import resolve_cross_site_metadata
 from app.paths import get_thumbs_dir, get_web_dir
 from app.storage import StorageManager, utc_now_iso
 
@@ -116,6 +125,12 @@ class ConfigUpdateRequest(BaseModel):
     copy_format: str | None = None
     jm_web_base: str | None = None
     request_timeout: int | None = None
+    search_mode: str | None = None
+    vlm_provider: str | None = None
+    vlm_base_url: str | None = None
+    vlm_api_key: str | None = None
+    vlm_model: str | None = None
+    browser_executable: str | None = None
 
 
 def create_app(
@@ -206,22 +221,39 @@ def create_app(
                 return {"name": name, "ok": False, "latency_ms": ms, "message": str(exc)[:140]}
 
         eh_url = "https://exhentai.org" if (cfg.use_exhentai and cfg.ehentai_cookies.strip()) else "https://e-hentai.org"
-        jm_task = jm.test_connection(cfg)
+        browser_path = find_system_browser(cfg.browser_executable)
+
+        async def _probe_google_lens() -> dict[str, Any]:
+            res = await _probe_http("Google Lens (本机浏览器)", "https://www.google.com/imghp?hl=en")
+            if not browser_path:
+                res["ok"] = False
+                res["message"] = "未检测到本机 Edge / Chrome"
+            else:
+                exe_name = Path(browser_path).name
+                res["message"] = f"{exe_name} 就绪 · {res['message']}"
+            return res
+
         probes = await asyncio.gather(
-            jm_task,
+            jm.test_connection(cfg),
             _probe_http("Yandex", "https://yandex.com/images/"),
+            _probe_http("Bing 视觉", "https://www.bing.com/images"),
+            _probe_http("百度识图", "https://graph.baidu.com"),
+            _probe_google_lens(),
             _probe_http("SauceNAO", "https://saucenao.com"),
             _probe_http("E-Hentai", eh_url),
             _probe_http("ASCII2D", "https://ascii2d.net"),
             _probe_http("IQDB", "https://iqdb.org"),
+            test_vlm_connection(cfg),
         )
         jm_res = probes[0]
+        vlm_res = probes[-1]
         return {
             "effective_proxy": proxy,
             "detected_system_proxy": detect_system_proxy(),
             "services": [
                 {"name": "禁漫接口 (JM)", **jm_res},
-                *probes[1:],
+                *probes[1:-1],
+                {"name": "VLM 侦探大脑 (可选)", **vlm_res},
             ],
         }
 
@@ -277,6 +309,7 @@ def create_app(
         auto_trim: bool = Form(default=False),
         engines_json: str | None = Form(default=None),
         source_label: str | None = Form(default=None),
+        search_mode: str | None = Form(default=None),
     ) -> dict[str, Any]:
         cfg = cfg_mgr.load()
         try:
@@ -314,69 +347,221 @@ def create_app(
         if not any(enabled_engines.values()):
             raise HTTPException(status_code=400, detail="请至少启用一个识图引擎")
 
-        search_bytes = prepare_search_image(img)
-        ocr_bytes = prepare_search_image(img, max_side=2800, quality=92) if enabled_engines.get("ocr") else None
-        query_sig = compute_visual_signature(img)
+        effective_mode = "fast" if (search_mode or cfg.search_mode) == "fast" else "deep"
+        trimmed_img = img
+        search_bytes = prepare_search_image(trimmed_img)
+        ocr_bytes = prepare_search_image(trimmed_img, max_side=2800, quality=92) if enabled_engines.get("ocr") else None
+        query_sig = compute_visual_signature(trimmed_img)
         job_id = uuid.uuid4().hex[:12]
         thumb_filename = f"query_{job_id}.jpg"
-        save_thumbnail(img, resolved_thumbs / thumb_filename)
+        save_thumbnail(trimmed_img, resolved_thumbs / thumb_filename)
 
         _prune_jobs()
         job = SearchJob(job_id=job_id)
         jobs[job_id] = job
         final_label = (source_label or inferred_label or "截图搜索")[:100]
 
+        def _extract_vlm_extras(results: list[EngineResult]) -> tuple[bool, list[str]]:
+            has_wm = False
+            tags: list[str] = []
+            for er in results:
+                for h in er.hits:
+                    ex = h.extra or {}
+                    if ex.get("has_ai_watermark"):
+                        has_wm = True
+                    for t in ex.get("fallback_jm_tags") or []:
+                        s = str(t or "").strip()
+                        if s and s not in tags:
+                            tags.append(s)
+            return has_wm, tags
+
         async def _pipeline() -> None:
             try:
-                job.emit("stage", {"stage": "upstream", "message": "正在并发查询外站识图引擎..."})
-
                 async def _on_engine(res: EngineResult) -> None:
                     job.emit("engine_done", res.model_dump())
 
-                if run_engines is run_upstream_engines:
+                if run_engines is not run_upstream_engines:
+                    job.emit("stage", {"stage": "upstream", "message": "正在并发查询外站识图引擎..."})
                     engine_results = await run_engines(
+                        search_bytes,
+                        cfg,
+                        enabled_engines=enabled_engines,
+                        on_engine_done=_on_engine,
+                    )
+                    job.emit("stage", {"stage": "clues", "message": "正在提炼核心书名、画师与繁简线索..."})
+                    auto_queries, all_clues = extract_clues_from_engine_results(engine_results)
+                    job.emit(
+                        "clues_ready",
+                        {
+                            "wave": 1,
+                            "auto_queries": [c.model_dump() for c in auto_queries],
+                            "clues": [c.model_dump() for c in all_clues],
+                        },
+                    )
+                    all_hits = [hit for res in engine_results if res.status == "ok" for hit in res.hits]
+                    jm_candidates: list[JmCandidate] = []
+                    if auto_queries:
+                        job.emit("stage", {"stage": "jm", "message": f"正在使用 {len(auto_queries)} 组线索反查禁漫站内..."})
+                        fav_ids = store.favorite_ids()
+                        jm_candidates = await match_clues_to_jm(
+                            auto_queries=auto_queries,
+                            all_clues=all_clues,
+                            hits=all_hits,
+                            jm_client=jm,
+                            cfg=cfg,
+                            favorite_ids=fav_ids,
+                            query_image_sig=query_sig,
+                        )
+                    else:
+                        job.emit("stage", {"stage": "jm", "message": "未提取到可用标题或画师线索，跳过站内反查"})
+                    job.emit("jm_done", {"wave": 1, "is_final": True, "candidates": [c.model_dump() for c in jm_candidates]})
+                else:
+                    job.emit("stage", {"stage": "upstream", "message": "第 1 波：并发查询视觉引擎、本地 OCR 与 VLM..."})
+                    w1_subset = ENGINE_ORDER if effective_mode == "fast" else WAVE1_ENGINES
+                    w1_results = await run_upstream_engines(
                         search_bytes,
                         cfg,
                         enabled_engines=enabled_engines,
                         on_engine_done=_on_engine,
                         ocr_image_bytes=ocr_bytes,
-                    )
-                else:
-                    engine_results = await run_engines(
-                        search_bytes,
-                        cfg,
-                        enabled_engines=enabled_engines,
-                        on_engine_done=_on_engine,
+                        engine_subset=w1_subset,
                     )
 
-                job.emit("stage", {"stage": "clues", "message": "正在提炼核心书名、画师与繁简线索..."})
-                auto_queries, all_clues = extract_clues_from_engine_results(engine_results)
-                job.emit(
-                    "clues_ready",
-                    {
-                        "auto_queries": [c.model_dump() for c in auto_queries],
-                        "clues": [c.model_dump() for c in all_clues],
-                    },
-                )
+                    job.emit("stage", {"stage": "clues", "message": "第 1 波：跨站日文原名还原与线索提炼..."})
+                    w1_raw_hits = [h for r in w1_results if r.status == "ok" for h in r.hits]
+                    w1_bridge_hits = await resolve_cross_site_metadata(w1_raw_hits, cfg)
+                    merged_results = (
+                        merge_engine_results(
+                            w1_results,
+                            [EngineResult(engine="ehentai", status="ok", hits=w1_bridge_hits)],
+                        )
+                        if w1_bridge_hits
+                        else w1_results
+                    )
+                    if w1_bridge_hits:
+                        for er in merged_results:
+                            if er.engine == "ehentai":
+                                job.emit("engine_done", er.model_dump())
 
-                all_hits = [hit for res in engine_results if res.status == "ok" for hit in res.hits]
-                jm_candidates: list[JmCandidate] = []
-                if auto_queries:
-                    job.emit("stage", {"stage": "jm", "message": f"正在使用 {len(auto_queries)} 组线索反查禁漫站内..."})
+                    auto_q1, all_clues1 = extract_clues_from_engine_results(merged_results, max_auto_queries=6)
+                    job.emit(
+                        "clues_ready",
+                        {
+                            "wave": 1,
+                            "auto_queries": [c.model_dump() for c in auto_q1],
+                            "clues": [c.model_dump() for c in all_clues1],
+                        },
+                    )
+
+                    w1_all_hits = [h for r in merged_results if r.status == "ok" for h in r.hits]
                     fav_ids = store.favorite_ids()
-                    jm_candidates = await match_clues_to_jm(
-                        auto_queries=auto_queries,
-                        all_clues=all_clues,
-                        hits=all_hits,
-                        jm_client=jm,
-                        cfg=cfg,
-                        favorite_ids=fav_ids,
-                        query_image_sig=query_sig,
-                    )
-                else:
-                    job.emit("stage", {"stage": "jm", "message": "未提取到可用标题或画师线索，跳过站内反查"})
+                    has_wm, vlm_tags1 = _extract_vlm_extras(merged_results)
 
-                job.emit("jm_done", {"candidates": [c.model_dump() for c in jm_candidates]})
+                    jm_candidates1: list[JmCandidate] = []
+                    if auto_q1:
+                        job.emit("stage", {"stage": "jm", "message": f"第 1 波：使用 {len(auto_q1)} 组线索反查禁漫并扩散画师目录..."})
+                        jm_candidates1 = await match_clues_to_jm(
+                            auto_queries=auto_q1,
+                            all_clues=all_clues1,
+                            hits=w1_all_hits,
+                            jm_client=jm,
+                            cfg=cfg,
+                            favorite_ids=fav_ids,
+                            query_image_sig=query_sig,
+                            expand_authors=True,
+                            fallback_tag_queries=vlm_tags1 if effective_mode == "fast" else None,
+                        )
+                    job.emit(
+                        "jm_done",
+                        {
+                            "wave": 1,
+                            "is_final": (effective_mode == "fast"),
+                            "candidates": [c.model_dump() for c in jm_candidates1],
+                        },
+                    )
+
+                    engine_results = merged_results
+                    all_clues = all_clues1
+                    all_hits = w1_all_hits
+                    jm_candidates = jm_candidates1
+
+                    if effective_mode == "deep":
+                        job.emit(
+                            "stage",
+                            {
+                                "stage": "deep",
+                                "message": f"第 1 波已返回 {len(jm_candidates1)} 条，启动第 2 波 Google Lens / 多分格 / VLM 深度冗余扩搜...",
+                            },
+                        )
+
+                        async def _run_vlm_synth() -> tuple[list[UpstreamHit], list[str]]:
+                            if not enabled_engines.get("vlm", False):
+                                return [], []
+                            return await synthesize_clues_with_vlm(search_bytes, w1_all_hits, cfg)
+
+                        deep_results, (vlm_synth_hits, vlm_tags2) = await asyncio.gather(
+                            run_deep_expansion(
+                                trimmed_img,
+                                cfg,
+                                enabled_engines=enabled_engines,
+                                on_engine_done=_on_engine,
+                                has_ai_watermark=has_wm,
+                            ),
+                            _run_vlm_synth(),
+                        )
+
+                        w2_new_hits = [h for r in deep_results if r.status == "ok" for h in r.hits]
+                        w2_bridge_hits = await resolve_cross_site_metadata(w2_new_hits, cfg)
+
+                        extra_to_merge = list(deep_results)
+                        if vlm_synth_hits:
+                            extra_to_merge.append(EngineResult(engine="vlm", status="ok", hits=vlm_synth_hits))
+                        if w2_bridge_hits:
+                            extra_to_merge.append(EngineResult(engine="ehentai", status="ok", hits=w2_bridge_hits))
+
+                        before_counts = {er.engine: len(er.hits) for er in engine_results}
+                        engine_results = merge_engine_results(engine_results, extra_to_merge)
+                        for er in engine_results:
+                            if er.engine in ("yandex", "bing", "baidu", "vlm", "ehentai") and len(er.hits) > before_counts.get(er.engine, 0):
+                                job.emit("engine_done", er.model_dump())
+
+                        auto_q2, all_clues = extract_clues_from_engine_results(engine_results, max_auto_queries=10)
+                        job.emit(
+                            "clues_ready",
+                            {
+                                "wave": 2,
+                                "auto_queries": [c.model_dump() for c in auto_q2],
+                                "clues": [c.model_dump() for c in all_clues],
+                            },
+                        )
+
+                        all_hits = [h for r in engine_results if r.status == "ok" for h in r.hits]
+                        all_fb_tags: list[str] = []
+                        for t in [*vlm_tags1, *vlm_tags2]:
+                            if t and t not in all_fb_tags:
+                                all_fb_tags.append(t)
+
+                        if auto_q2 or all_fb_tags:
+                            job.emit("stage", {"stage": "jm", "message": f"第 2 波：使用 {len(auto_q2)} 组综合线索精排重算..."})
+                            jm_candidates = await match_clues_to_jm(
+                                auto_queries=auto_q2,
+                                all_clues=all_clues,
+                                hits=all_hits,
+                                jm_client=jm,
+                                cfg=cfg,
+                                favorite_ids=fav_ids,
+                                query_image_sig=query_sig,
+                                expand_authors=True,
+                                fallback_tag_queries=all_fb_tags[:3],
+                            )
+                        job.emit(
+                            "jm_done",
+                            {
+                                "wave": 2,
+                                "is_final": True,
+                                "candidates": [c.model_dump() for c in jm_candidates],
+                            },
+                        )
 
                 created_at = utc_now_iso()
                 payload = SearchPayload(

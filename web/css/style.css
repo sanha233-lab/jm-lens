@@ -20,6 +20,10 @@
 
   --eng-yandex: #818cf8;
   --eng-ocr: #2dd4bf;
+  --eng-bing: #0ea5e9;
+  --eng-baidu: #3b82f6;
+  --eng-vlm: #f472b6;
+  --eng-google_lens: #4ade80;
   --eng-saucenao: #f59e0b;
   --eng-ehentai: #a78bfa;
   --eng-ascii2d: #38bdf8;
@@ -490,10 +494,49 @@ body {
 
 .engine-pill.active[data-engine="yandex"] .engine-dot { background: var(--eng-yandex); }
 .engine-pill.active[data-engine="ocr"] .engine-dot { background: var(--eng-ocr); }
+.engine-pill.active[data-engine="bing"] .engine-dot { background: var(--eng-bing); }
+.engine-pill.active[data-engine="baidu"] .engine-dot { background: var(--eng-baidu); }
+.engine-pill.active[data-engine="vlm"] .engine-dot { background: var(--eng-vlm); }
+.engine-pill.active[data-engine="google_lens"] .engine-dot { background: var(--eng-google_lens); }
 .engine-pill.active[data-engine="saucenao"] .engine-dot { background: var(--eng-saucenao); }
 .engine-pill.active[data-engine="ehentai"] .engine-dot { background: var(--eng-ehentai); }
 .engine-pill.active[data-engine="ascii2d"] .engine-dot { background: var(--eng-ascii2d); }
 .engine-pill.active[data-engine="iqdb"] .engine-dot { background: var(--eng-iqdb); }
+
+.mode-switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-top: 4px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.mode-pill-group {
+  display: inline-flex;
+  gap: 4px;
+  background: var(--bg-input);
+  padding: 3px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+}
+
+.mode-pill {
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.mode-pill.active {
+  background: var(--accent-soft);
+  color: var(--text-primary);
+}
 
 .engine-pill.is-running .engine-dot {
   animation: pulseDot 1s infinite ease-in-out;
@@ -1067,6 +1110,20 @@ body {
   margin-top: auto;
 }
 
+.jm-card.is-fallback {
+  border-style: dashed;
+  border-color: rgba(251, 191, 36, 0.28);
+}
+
+.fallback-tag {
+  font-size: 10.5px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: rgba(251, 191, 36, 0.14);
+  color: #fcd34d;
+  border: 1px solid rgba(251, 191, 36, 0.3);
+}
+
 .reason-tag {
   font-size: 10.5px;
   padding: 2px 6px;
@@ -1216,6 +1273,10 @@ body {
 
 .badge-yandex { background: rgba(129, 140, 248, 0.18); color: #c7d2fe; }
 .badge-ocr { background: rgba(45, 212, 191, 0.16); color: #5eead4; }
+.badge-bing { background: rgba(14, 165, 233, 0.18); color: #7dd3fc; }
+.badge-baidu { background: rgba(59, 130, 246, 0.18); color: #93c5fd; }
+.badge-vlm { background: rgba(244, 114, 182, 0.18); color: #f9a8d4; }
+.badge-google_lens { background: rgba(74, 222, 128, 0.16); color: #86efac; }
 .badge-saucenao { background: rgba(245, 158, 11, 0.16); color: #fcd34d; }
 .badge-ehentai { background: rgba(167, 139, 250, 0.16); color: #c4b5fd; }
 .badge-ascii2d { background: rgba(56, 189, 248, 0.16); color: #7dd3fc; }
