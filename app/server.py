@@ -175,7 +175,7 @@ def create_app(
     resolved_web = web_dir or get_web_dir()
     run_engines = upstream_runner or run_upstream_engines
 
-    app = FastAPI(title="JM Lens", version="1.0.0")
+    app = FastAPI(title="JM Lens", version="3.2.0")
     jobs: dict[str, SearchJob] = {}
     proxy_img_cache_dir = resolved_thumbs / "proxy_cache"
     proxy_img_cache_dir.mkdir(parents=True, exist_ok=True)
@@ -209,7 +209,7 @@ def create_app(
         cfg = cfg_mgr.load()
         return {
             "status": "ok",
-            "version": "1.0.0",
+            "version": "3.2.0",
             "effective_proxy": cfg.resolve_proxy(),
             "detected_system_proxy": detect_system_proxy(),
         }
