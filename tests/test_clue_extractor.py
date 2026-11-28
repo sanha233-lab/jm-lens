@@ -252,5 +252,50 @@ def test_google_lens_site_prefix_and_compound_plus_bridge():
     assert "Japanese Manga Character Dialogue Translation" not in all_txt
 
 
+def test_ehentai_jp_author_parody_strip_and_colon_circle():
+    typed = clean_yandex_typed_segments("HIGH:LAND (Takashima Shoa) Melty Sugar Drop (Blue Archive)")
+    assert all(seg.upper() != "HIGH" for seg, _ in typed)
+
+    hits = [
+        UpstreamHit(
+            engine="yandex",
+            title="Read HIGH:LAND (Takashima Shoa) Melty Sugar Drop (Blue Archive) English",
+            url="https://site1.example/1",
+        ),
+        UpstreamHit(
+            engine="yandex",
+            title="HIGH:LAND (高 嶋 し ょ あ) メ ル テ ィ-シ ュ ガ--ド ロ ッ プ",
+            url="https://site2.example/2",
+        ),
+        UpstreamHit(
+            engine="bing",
+            title="AI Manga Panel Translator | Yomu",
+            similarity=78.0,
+        ),
+        UpstreamHit(
+            engine="ehentai",
+            title="[HIGH:LAND (高嶋しょあ)] メルティ・シュガー・ドロップ (ブルーアーカイブ) [韓国翻訳] [DL版]",
+            author="takashima shoa",
+            circle="high land",
+            similarity=92.0,
+        ),
+    ]
+    auto_q, all_c = extract_clues_from_hits(hits, max_auto_queries=8)
+    auto_txt = [c.query for c in auto_q]
+    all_txt = [c.query for c in all_c]
+    weight_by_q = {c.query: c.weight for c in all_c}
+
+    assert "HIGH" not in all_txt
+    assert "Yomu" not in all_txt
+    assert "AI Manga Panel Translator" not in all_txt
+    assert "メルティ・シュガー・ドロップ" in auto_txt
+    assert all("(ブルーアーカイブ)" not in t for t in all_txt)
+    assert "高嶋しょあ" in all_txt
+    assert "HIGH:LAND" in all_txt
+    assert weight_by_q["高嶋しょあ"] > weight_by_q["takashima shoa"]
+    assert weight_by_q["HIGH:LAND"] > weight_by_q["high land"]
+
+
+
 
 

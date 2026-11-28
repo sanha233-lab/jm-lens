@@ -25,6 +25,41 @@ from app.jm.clue_extractor import (
 JM_ID_URL_RE = re.compile(r"(?:18comic|jmcomic)[^/]*\/(?:album|photo)\/(\d{4,8})", re.I)
 CAND_SEGMENT_SPLIT_RE = re.compile(r"\[[^\]]*\]|【[^】]*】|\([^)]*\)|[|｜/／+＋]+")
 
+PLACEHOLDER_AUTHORS: frozenset[str] = frozenset(
+    {
+        "禁漫娘",
+        "unknown",
+        "无",
+        "不确定",
+        "未知",
+        "佚名",
+        "匿名",
+        "none",
+        "n/a",
+        "na",
+        "various",
+        "anonymous",
+        "various artists",
+        "不详",
+        "不明",
+        "暂无",
+        "待定",
+        "其他",
+        "其它",
+        "杂项",
+        "未分类",
+        "anthology",
+        "合集",
+        "多画师",
+    }
+)
+
+
+def _is_placeholder_author(val: str) -> bool:
+    """Return True if an author field is empty or a generic placeholder (e.g. 不確定 / Unknown)."""
+    norm = to_simplified(str(val or "").strip()).casefold()
+    return not norm or norm in PLACEHOLDER_AUTHORS
+
 
 def build_jm_web_url(album_id: str, cfg: AppConfig) -> str:
     """Build browser URL for a JMComic album."""
@@ -85,7 +120,7 @@ def score_candidate(
         title_parsed_author,
     ]:
         val = str(candidate_author or "").strip()
-        if val and val.lower() not in {"禁漫娘", "unknown", "无"}:
+        if val and not _is_placeholder_author(val):
             author_pool.append(to_simplified(val).casefold())
     tags_norm = [to_simplified(str(t)).casefold() for t in (raw.get("tags") or [])]
 
@@ -119,7 +154,10 @@ def score_candidate(
                     pr = fuzz.partial_ratio(clue_norm, seg) * (0.72 + 0.23 * len_ratio)
                 else:
                     pr = r
-                ts = fuzz.token_set_ratio(clue_norm, seg) * (0.76 + 0.18 * len_ratio)
+                if min_len >= 5 and (len_ratio >= 0.40 or (len(clue_norm) >= 8 and len_ratio >= 0.25)):
+                    ts = fuzz.token_set_ratio(clue_norm, seg) * (0.76 + 0.18 * len_ratio)
+                else:
+                    ts = r
 
                 sim = max(r, pr, ts)
                 if clue.source_engine == "ocr":
@@ -324,7 +362,8 @@ async def match_clues_to_jm(
                 matched_queries_map[aid].append(query_label)
 
     for clue, rows in query_results:
-        _ingest_rows(clue.query, rows, limit=15, is_fallback_row=False)
+        row_limit = 40 if (clue.kind in ("author", "circle") or len(rows) <= 45) else 20
+        _ingest_rows(clue.query, rows, limit=row_limit, is_fallback_row=False)
 
     for aid in direct_ids:
         if aid not in by_id:
@@ -362,11 +401,16 @@ async def match_clues_to_jm(
     # Author Catalog Expansion: discover sibling tankobon / chapters by confirmed authors
     if expand_authors and by_id:
         searched_norm = {to_simplified(q.query).casefold() for q in auto_queries}
-        author_candidates: list[str] = []
+        upstream_author_cands: list[str] = []
+        seed_author_cands: list[str] = []
+        seen_exp_norm: set[str] = set()
+
         for clue in sorted(scoring_clues, key=lambda c: -c.weight):
-            if clue.kind in ("author", "circle") and clue.weight >= 0.85:
-                if to_simplified(clue.query).casefold() not in searched_norm and clue.query not in author_candidates:
-                    author_candidates.append(clue.query)
+            if clue.kind in ("author", "circle") and clue.weight >= 0.85 and not _is_placeholder_author(clue.query):
+                nk = to_simplified(clue.query).casefold()
+                if nk not in searched_norm and nk not in seen_exp_norm:
+                    seen_exp_norm.add(nk)
+                    upstream_author_cands.append(clue.query)
 
         for p_score, aid in preliminary[:2]:
             if p_score < 76.0:
@@ -374,22 +418,32 @@ async def match_clues_to_jm(
             raw_cand = by_id[aid]
             _, bracket_author, _ = strip_doujin_brackets(str(raw_cand.get("title") or ""))
             cand_author = str(raw_cand.get("author") or "").strip() or bracket_author
-            if (
-                cand_author
-                and cand_author.lower() not in {"禁漫娘", "unknown", "无"}
-                and len(cand_author) >= 2
-                and to_simplified(cand_author).casefold() not in searched_norm
-                and cand_author not in author_candidates
-            ):
-                author_candidates.append(cand_author)
+            if cand_author and not _is_placeholder_author(cand_author) and len(cand_author) >= 2:
+                nk = to_simplified(cand_author).casefold()
+                if nk not in searched_norm and nk not in seen_exp_norm:
+                    seen_exp_norm.add(nk)
+                    seed_author_cands.append(cand_author)
 
-        expand_list = author_candidates[:2]
+        expand_list = [*upstream_author_cands, *seed_author_cands][:2]
+        seed_only_norm = {to_simplified(a).casefold() for a in seed_author_cands} - {
+            to_simplified(a).casefold() for a in upstream_author_cands
+        }
         if expand_list:
             exp_results = await asyncio.gather(*[_run_query_text(a) for a in expand_list])
             added_any = False
             for a_name, rows in zip(expand_list, exp_results):
-                if rows:
-                    _ingest_rows(a_name, rows, limit=12, is_fallback_row=False)
+                if not rows:
+                    continue
+                is_seed_only = to_simplified(a_name).casefold() in seed_only_norm
+                exp_limit = 35 if len(rows) <= 50 else 20
+                if is_seed_only:
+                    # Only ingest genuinely new sibling albums without self-inflating the seed album
+                    new_rows = [r for r in rows if str(r.get("album_id") or "").strip() not in by_id]
+                    if new_rows:
+                        _ingest_rows(a_name, new_rows, limit=exp_limit, is_fallback_row=False)
+                        added_any = True
+                else:
+                    _ingest_rows(a_name, rows, limit=exp_limit, is_fallback_row=False)
                     if a_name.casefold() not in scoring_map:
                         scoring_map[a_name.casefold()] = ExtractedClue(
                             query=a_name,

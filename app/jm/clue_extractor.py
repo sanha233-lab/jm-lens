@@ -15,7 +15,9 @@ from app.engines.models import EngineResult, ExtractedClue, UpstreamHit
 # Tags inside brackets that represent language, edition, scanlator, or event noise
 NOISE_TAG_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"^(?:chinese|english|japanese|korean|spanish|russian|raw|translated)$", re.I),
+    re.compile(r"^(?:french|german|italian|portuguese|thai|vietnamese|indonesian|polish|turkish|arabic|ukrainian|czech|dutch|hungarian|tagalog|oneshot|one-shot)$", re.I),
     re.compile(r"^(?:中国翻訳|中国語|中文|漢化|汉化|機翻|机翻|翻譯|翻译|無修正|无修正|修正|無修|无修)$", re.I),
+    re.compile(r"(?:翻訳|翻譯|翻译|英訳|中訳|韓訳|露訳)$", re.I),
     re.compile(r"^(?:dl版|dl|digital|decensored|uncensored|censored|mosaic|full\s*color|全彩|彩漫|単行本|單行本|单行本|デジタル)$", re.I),
     re.compile(r"^(?:c\d{2,3}|comic1(?:☆\d+)?|comitia\d*|ff\d+|sc\d+|例大祭\d*|紅楼夢\d*|サンクリ\d*)$", re.I),
     re.compile(r"(?:漢化組|汉化组|漢化|汉化|翻譯組|翻译组|個人漢化|个人汉化|嵌字|掃圖|扫图|同人誌|同人志)$", re.I),
@@ -36,6 +38,7 @@ WEB_PUBLISHER_NOISE_RE = re.compile(
     r"楽天ブックス|楽天kobo|メロンブックス|melonbooks|公式サイト|公式アカウント|株式会社|電子書籍|"
     r"新浪财经|ptt網頁版|entergram|kadokawa|takecomic|aonohako-anime|chiramune|fate-go|hololive|"
     r"character\s+(?:identification|recognition|identifier)|identify\s+any\s+anime|"
+    r"manga\s+(?:panel\s+)?translat(?:or|ion)|translate\s+manga|"
     r"(?:japanese\s+manga|anime\s+character)\s+(?:character\s+dialogue|dialogue|art\s+style|scene)|"
     r"b站评论区|月台上的女人|cosp|fandom)",
     re.I,
@@ -324,7 +327,7 @@ def clean_yandex_typed_segments(raw_title: str) -> list[tuple[str, str]]:
     work = unbracketed or text
     work = re.sub(r"第\s*\d+\s*[頁页话話]\s*[-–—:\s]*", "", work).rstrip(" +")
     work = YANDEX_ENGLISH_NOISE_RE.sub(" | ", work)
-    chunks = re.split(r"\s*(?:\||｜|–|—|:|\s-\s|&amp;|&)\s*", work)
+    chunks = re.split(r"\s*(?:\||｜|–|—|：|\s-\s|&amp;|&)\s*|(?<!\w):\s*|\s*:(?!\w)", work)
 
     for chunk in chunks:
         c = chunk.strip(" -–—.,!?~·•+")
@@ -538,7 +541,7 @@ def extract_clues_from_hits(hits: Iterable[UpstreamHit], max_auto_queries: int =
                 seg_w *= 1.1
 
             label = "Yandex 画师线索" if kind == "author" else ("Yandex 社团线索" if kind == "circle" else ("Yandex 共识线索" if dom_count >= 2 else "Yandex 标题"))
-            if kind == "title" and len(seg) < 3:
+            if kind == "title" and (len(seg) < 3 or (seg.isascii() and " " not in seg and len(seg) < 5)):
                 continue
             _add_clue(seg, kind, seg_w, "yandex", label)
 
@@ -600,8 +603,16 @@ def extract_clues_from_hits(hits: Iterable[UpstreamHit], max_auto_queries: int =
         if eng_name and eng_name not in raw_candidates:
             raw_candidates.append(eng_name)
 
-        parsed_author = hit.author.strip()
-        parsed_circle = hit.circle.strip()
+        parsed_authors: list[str] = []
+        parsed_circles: list[str] = []
+
+        def _collect_creator(target: list[str], val: str) -> None:
+            v = normalize_unicode(val).strip()
+            if v and not _is_broken_fragment(v) and all(existing.casefold() != v.casefold() for existing in target):
+                target.append(v)
+
+        _collect_creator(parsed_authors, hit.author)
+        _collect_creator(parsed_circles, hit.circle)
 
         clean_titles: list[str] = []
         if hit.engine in ("google_lens", "bing", "baidu"):
@@ -624,25 +635,52 @@ def extract_clues_from_hits(hits: Iterable[UpstreamHit], max_auto_queries: int =
                     seg = re.sub(r"^[A-Za-z0-9_.-]{3,24}\s+(?=[\u3040-\u30ff\u4e00-\u9fff])", "", seg).strip()
                     seg = re.sub(r"\b[A-Za-z][A-Za-z0-9_-]{2,20}\s*(?:大佬|先生|老师|老師|画师|畫師|作品).*$", "", seg).strip()
                     seg = YANDEX_CJK_SEO_SUFFIX_RE.sub("", seg).strip(" -–—.,!?~·•【】[]()")
-                    if seg and len(seg) >= 3 and not _is_broken_fragment(seg) and seg not in clean_titles:
+                    if (
+                        seg
+                        and len(seg) >= 3
+                        and not (seg.isascii() and " " not in seg and len(seg) < 5)
+                        and not _is_broken_fragment(seg)
+                        and seg not in clean_titles
+                    ):
                         clean_titles.append(seg)
         else:
             for raw_title in raw_candidates:
                 if hit.engine == "iqdb" and "匹配" in raw_title:
                     continue
                 circle, author, clean = strip_doujin_brackets(raw_title)
-                if not parsed_circle and circle:
-                    parsed_circle = circle
-                if not parsed_author and author:
-                    parsed_author = author
+                _collect_creator(parsed_circles, circle)
+                _collect_creator(parsed_authors, author)
 
                 for part in split_dual_titles(clean):
-                    if part not in clean_titles:
+                    core_no_paren = re.sub(r"(?:\s*\([^()]{1,40}\))+\s*$", "", part).strip(" -–—~")
+                    if (
+                        core_no_paren
+                        and core_no_paren != part
+                        and len(core_no_paren) >= 3
+                        and not _is_broken_fragment(core_no_paren)
+                    ):
+                        if core_no_paren not in clean_titles:
+                            clean_titles.append(core_no_paren)
+                        keep_full = not (
+                            len(core_no_paren) >= 4
+                            and (CJK_RE.search(core_no_paren) or JAPANESE_KANA_RE.search(core_no_paren) or " " in core_no_paren)
+                        )
+                        if keep_full and part not in clean_titles:
+                            clean_titles.append(part)
+                    elif part not in clean_titles:
                         clean_titles.append(part)
+
+        parsed_authors.sort(key=lambda a: (0 if (CJK_RE.search(a) or JAPANESE_KANA_RE.search(a)) else 1, -len(a)))
+        parsed_circles.sort(
+            key=lambda c: (
+                0 if (CJK_RE.search(c) or JAPANESE_KANA_RE.search(c)) else (1 if any(ch in c for ch in ":・-_") else 2),
+                -len(c),
+            )
+        )
 
         for idx, t in enumerate(clean_titles):
             title_w = base_w * (1.0 if idx == 0 else 0.92)
-            if CJK_RE.search(t):
+            if CJK_RE.search(t) or JAPANESE_KANA_RE.search(t):
                 title_w *= 1.08
             _add_clue(t, "title", title_w, hit.engine, "核心书名")
 
@@ -658,15 +696,28 @@ def extract_clues_from_hits(hits: Iterable[UpstreamHit], max_auto_queries: int =
             if len(sub_split) > 1 and len(sub_split[0].strip()) >= 4:
                 _add_clue(sub_split[0].strip(), "title", title_w * 0.92, hit.engine, "主标题片段")
 
-        if parsed_author:
-            _add_clue(parsed_author, "author", base_w * 0.82, hit.engine, "画师")
-            if clean_titles:
-                short_t = clean_titles[0]
-                if len(short_t) <= 24:
-                    _add_clue(f"{parsed_author} {short_t}", "author_title", base_w * 0.92, hit.engine, "画师+书名")
+        has_cjk_author = any(CJK_RE.search(a) or JAPANESE_KANA_RE.search(a) for a in parsed_authors)
+        for p_author in parsed_authors:
+            is_cjk_a = bool(CJK_RE.search(p_author) or JAPANESE_KANA_RE.search(p_author))
+            author_w = base_w * (0.94 if is_cjk_a else (0.76 if has_cjk_author else 0.82))
+            _add_clue(p_author, "author", author_w, hit.engine, "画师")
 
-        if parsed_circle and parsed_circle.lower() != parsed_author.lower():
-            _add_clue(parsed_circle, "circle", base_w * 0.72, hit.engine, "社团")
+        if parsed_authors and clean_titles:
+            short_t = clean_titles[0]
+            if len(short_t) <= 24:
+                _add_clue(f"{parsed_authors[0]} {short_t}", "author_title", base_w * 0.86, hit.engine, "画师+书名")
+
+        author_cf_set = {a.casefold() for a in parsed_authors}
+        has_exact_circle = any(
+            CJK_RE.search(c) or JAPANESE_KANA_RE.search(c) or any(ch in c for ch in ":・-_")
+            for c in parsed_circles
+        )
+        for p_circle in parsed_circles:
+            if p_circle.casefold() in author_cf_set:
+                continue
+            is_exact_c = bool(CJK_RE.search(p_circle) or JAPANESE_KANA_RE.search(p_circle) or any(ch in p_circle for ch in ":・-_"))
+            circle_w = base_w * (0.84 if is_exact_c else (0.65 if has_exact_circle else 0.72))
+            _add_clue(p_circle, "circle", circle_w, hit.engine, "社团")
 
         if hit.material and hit.material.lower() not in {"original", "オリジナル"}:
             _add_clue(hit.material, "title", base_w * 0.55, hit.engine, "原作")

@@ -295,3 +295,76 @@ def test_two_char_ocr_stopword_does_not_outrank_compound_plus_title():
     assert target_score > noise_score + 35.0
 
 
+def test_placeholder_author_no_self_inflation_and_short_token_guard():
+    clues = [
+        ExtractedClue(query="HIGH", kind="title", weight=1.812, source_engine="yandex"),
+        ExtractedClue(query="Melty Sugar Drop", kind="title", weight=1.728, source_engine="yandex"),
+    ]
+    unrelated_long = {
+        "album_id": "1452220",
+        "title": "High Lord Inquisitor Dzhugashvili versus Heresiarch Schicklgruber (屑鐵個人漢化)",
+        "author": "不確定",
+        "tags": ["純男性", "非H"],
+    }
+    score_unrelated, reasons_unrelated = score_candidate(unrelated_long, clues, [], ["HIGH", "high land", "不確定"])
+    assert score_unrelated < 45.0
+    assert "画师/社团完全吻合" not in reasons_unrelated
+    assert "画师/社团相似" not in reasons_unrelated
+
+    class SeedExpandJmClient:
+        async def search(self, query: str, cfg: AppConfig, page: int = 1):
+            if "完全命中" in query:
+                return [
+                    {
+                        "album_id": "700001",
+                        "title": "[正常画师] 完全命中的测试作品",
+                        "author": "正常画师",
+                        "tags": [],
+                    },
+                    {
+                        "album_id": "700002",
+                        "title": "[不確定] High Completely Unrelated",
+                        "author": "不確定",
+                        "tags": [],
+                    },
+                ]
+            if query == "正常画师":
+                return [
+                    {
+                        "album_id": "700001",
+                        "title": "[正常画师] 完全命中的测试作品",
+                        "author": "正常画师",
+                        "tags": [],
+                    },
+                    {
+                        "album_id": "700003",
+                        "title": "[正常画师] 同画师单行本合集",
+                        "author": "正常画师",
+                        "tags": ["單行本"],
+                    },
+                ]
+            if query == "不確定":
+                raise AssertionError("Placeholder author should never be expanded")
+            return []
+
+        async def get_album_detail(self, album_id: str, cfg: AppConfig):
+            return None
+
+    cands = asyncio.run(
+        match_clues_to_jm(
+            auto_queries=[ExtractedClue(query="完全命中的测试作品", kind="title", weight=1.5, source_engine="ehentai")],
+            all_clues=[ExtractedClue(query="完全命中的测试作品", kind="title", weight=1.5, source_engine="ehentai")],
+            hits=[],
+            jm_client=SeedExpandJmClient(),  # type: ignore[arg-type]
+            cfg=AppConfig(),
+            expand_authors=True,
+        )
+    )
+    by_id_c = {c.album_id: c for c in cands}
+    assert "700001" in by_id_c
+    assert "700003" in by_id_c  # Sibling discovered by seed author expansion
+    assert "画师/社团完全吻合" not in by_id_c["700001"].match_reasons  # Seed album must not self-inflate
+    assert by_id_c["700001"].matched_queries == ["完全命中的测试作品"]
+
+
+
