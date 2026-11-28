@@ -211,4 +211,46 @@ def test_episode_suffix_and_google_lens_publisher_noise_filtered():
     assert all(bad not in all_text for bad in ("Free", "Read", "NEWS", "takecomic.jp 竹コミ! 作品一覧"))
 
 
+def test_google_lens_site_prefix_and_compound_plus_bridge():
+    from app.engines.google_lens import _strip_google_lens_site_affixes
+    from app.jm.metadata_bridge import _clean_latin_search_query
+
+    assert _strip_google_lens_site_affixes(
+        "ERO-CLUSTER とろかし上手の高木さん | ERO-CLUSTER",
+        "ERO-CLUSTER",
+    ) == "とろかし上手の高木さん"
+    assert _strip_google_lens_site_affixes(
+        "HentaiPaw Torokashi Jouzu no Takagi-san + Soredemo Ayumu wa Hametekuru",
+        "HentaiPaw",
+    ) == "Torokashi Jouzu no Takagi-san + Soredemo Ayumu wa Hametekuru"
+
+    latin_q = _clean_latin_search_query("HentaiPaw Torokashi Jouzu no Takagi-san + Soredemo Ayumu wa Hametekuru")
+    assert latin_q == "Torokashi Jouzu no Takagi san"
+
+    hits = [
+        UpstreamHit(
+            engine="google_lens",
+            title="ERO-CLUSTER とろかし上手の高木さん | ERO-CLUSTER",
+            similarity=88.0,
+        ),
+        UpstreamHit(
+            engine="google_lens",
+            title="HentaiPaw Torokashi Jouzu no Takagi-san + Soredemo Ayumu wa Hametekuru",
+            similarity=88.0,
+        ),
+        UpstreamHit(
+            engine="bing",
+            title="Japanese Manga Character Dialogue Translation",
+            similarity=75.0,
+        ),
+    ]
+    auto_q, all_c = extract_clues_from_hits(hits, max_auto_queries=8)
+    auto_txt = [c.query for c in auto_q]
+    all_txt = [c.query for c in all_c]
+    assert "とろかし上手の高木さん" in auto_txt
+    assert "ERO-CLUSTER" not in all_txt
+    assert "Japanese Manga Character Dialogue Translation" not in all_txt
+
+
+
 

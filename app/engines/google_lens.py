@@ -26,6 +26,23 @@ def _has_captcha_block(url: str, body_text: str) -> bool:
     )
 
 
+def _strip_google_lens_site_affixes(title: str, site: str) -> str:
+    """Remove leading/trailing publisher site labels captured inside Google Lens card text."""
+    out = (title or "").strip()
+    clean_site = (site or "").strip()
+    if clean_site and len(out) > len(clean_site) + 3:
+        if out.casefold().startswith(clean_site.casefold()):
+            out = out[len(clean_site) :].strip(" ·|-:：")
+        for sep in (" | ", "｜", " - ", " – ", " · "):
+            suffix = f"{sep.strip()} {clean_site}".casefold()
+            if out.casefold().endswith(suffix) and len(out) > len(suffix) + 3:
+                out = out[: len(out) - len(suffix)].strip(" ·|-:：")
+            alt_suffix = f"{sep}{clean_site}".casefold()
+            if out.casefold().endswith(alt_suffix) and len(out) > len(alt_suffix) + 3:
+                out = out[: len(out) - len(alt_suffix)].strip(" ·|-:：")
+    return out
+
+
 async def _query_google_lens_page(page, tmp_path: str, timeout_ms: int) -> tuple[str, list[dict[str, str]]]:
     await page.goto("https://www.google.com/imghp?hl=en&safe=off", wait_until="domcontentloaded", timeout=timeout_ms)
     content = await page.content()
@@ -86,7 +103,8 @@ async def _query_google_lens_page(page, tmp_path: str, timeout_ms: int) -> tuple
                     }
                     const spans = [...a.querySelectorAll('span, div')].map(el => (el.innerText || '').trim()).filter(Boolean);
                     if (spans.length >= 2) {
-                        site = spans[0].slice(0, 40);
+                        const firstLine = (spans[0].split('\\n')[0] || '').trim();
+                        site = firstLine.slice(0, 40);
                     }
                     results.push({ href: absUrl, text: txt, site, thumb });
                     if (results.length >= 20) break;
@@ -130,10 +148,10 @@ async def search_google_lens(image_bytes: bytes, cfg: AppConfig) -> EngineResult
         seen_titles: set[str] = set()
         for item in raw_items[:15]:
             title = (item.get("text") or "").strip()
-            site = (item.get("site") or "").strip()
+            raw_site = (item.get("site") or "").strip()
+            site = raw_site.splitlines()[0].strip() if raw_site else ""
             url = (item.get("href") or "").strip()
-            if site and title.startswith(site) and len(title) > len(site) + 3:
-                title = title[len(site) :].strip(" ·|-:")
+            title = _strip_google_lens_site_affixes(title, site)
             if not title or title.casefold() in seen_titles:
                 continue
             seen_titles.add(title.casefold())

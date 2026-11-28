@@ -36,6 +36,7 @@ WEB_PUBLISHER_NOISE_RE = re.compile(
     r"楽天ブックス|楽天kobo|メロンブックス|melonbooks|公式サイト|公式アカウント|株式会社|電子書籍|"
     r"新浪财经|ptt網頁版|entergram|kadokawa|takecomic|aonohako-anime|chiramune|fate-go|hololive|"
     r"character\s+(?:identification|recognition|identifier)|identify\s+any\s+anime|"
+    r"(?:japanese\s+manga|anime\s+character)\s+(?:character\s+dialogue|dialogue|art\s+style|scene)|"
     r"b站评论区|月台上的女人|cosp|fandom)",
     re.I,
 )
@@ -101,6 +102,30 @@ GENERIC_BLACKLIST_PHRASES = {
     "日语",
     "日語",
     "禁漫天堂",
+    "禁曼天堂",
+    "个人",
+    "個人",
+    "可是",
+    "不过",
+    "不過",
+    "不过是",
+    "不过是",
+    "昨天",
+    "ero-cluster",
+    "hentaipaw",
+    "hentaiera",
+    "hentaifox",
+    "hentairead",
+    "hentai2read",
+    "tsumino",
+    "pururin",
+    "simplyhentai",
+    "asmhentai",
+    "9hentai",
+    "3hentai",
+    "hentainexus",
+    "reddit",
+    "yahoo!知恵袋",
     "燃烧吧",
     "燃燒吧",
     "将眼前",
@@ -143,7 +168,7 @@ CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 JAPANESE_KANA_RE = re.compile(r"[\u3040-\u30ff]")
 LEADING_LEADING_BRACKET_RE = re.compile(r"^\s*(?:\([^()]*\)\s*)*\[([^\[\]]+)\]\s*")
 TRAILING_BRACKET_RE = re.compile(r"\s*[\[\(【]([^\[\]\(\)【】]*)[\]\)】]\s*$")
-ANY_BRACKET_RE = re.compile(r"[\[\(【]([^\[\]\(\)【】]+)[\]\)】]")
+ANY_BRACKET_RE = re.compile(r"\[[^\]]*\]|【[^】]*】|\([^)]*\)")
 
 
 def normalize_unicode(text: str) -> str:
@@ -587,8 +612,16 @@ def extract_clues_from_hits(hits: Iterable[UpstreamHit], max_auto_queries: int =
                 # Extract Latin creator handle only before explicit creator markers (avoid Free/Read/NEWS)
                 for lat in re.findall(r"\b([A-Za-z][A-Za-z0-9_-]{2,20})\s*(?:大佬|先生|老师|老師|画师|畫師|作品)", clean):
                     _add_clue(lat, "author", base_w * 0.98, hit.engine, f"{hit.engine} 画师线索")
-                for seg in re.split(r"\s*(?:\||｜|：|:|/|—)\s*", clean):
-                    seg = re.sub(r"^(?:[a-z0-9-]+\.[a-z]{2,8}|X|Bilibili|pixiv)\s+", "", seg, flags=re.I).strip()
+                for seg in re.split(r"\s*(?:\||｜|：|:|/|—|\+|＋)\s*", clean):
+                    seg = re.sub(
+                        r"^(?:[a-z0-9-]+\.[a-z]{2,8}|X|Bilibili|pixiv|HentaiPaw|HentaiEra|HentaiFox|"
+                        r"IMHentai|HentaiRead|Hentai2Read|Tsumino|Pururin|SimplyHentai|ERO-CLUSTER|"
+                        r"AsmHentai|9Hentai|3Hentai|HentaiNexus|Reddit|Yahoo!知恵袋)\s+",
+                        "",
+                        seg,
+                        flags=re.I,
+                    ).strip()
+                    seg = re.sub(r"^[A-Za-z0-9_.-]{3,24}\s+(?=[\u3040-\u30ff\u4e00-\u9fff])", "", seg).strip()
                     seg = re.sub(r"\b[A-Za-z][A-Za-z0-9_-]{2,20}\s*(?:大佬|先生|老师|老師|画师|畫師|作品).*$", "", seg).strip()
                     seg = YANDEX_CJK_SEO_SUFFIX_RE.sub("", seg).strip(" -–—.,!?~·•【】[]()")
                     if seg and len(seg) >= 3 and not _is_broken_fragment(seg) and seg not in clean_titles:

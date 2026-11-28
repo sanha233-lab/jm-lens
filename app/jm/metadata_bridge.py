@@ -22,7 +22,8 @@ LATIN_NOISE_RE = re.compile(
     r"\b(?:ch\.?\s*\d+|chapter\s*\d+|vol\.?\s*\d+|part\s*\d+|page\s*\d+|"
     r"mtl|raw|english|chinese|translated|decensored|uncensored|censored|"
     r"digital|dl|hentai\d*|doujinshi|doujin|manga|webtoon|comics?|read|online|free|"
-    r"akuma|exhentai|e-hentai|nhentai|hitomi|imhentai|hentaienvy|openhentai|toonfreak|utoon|manwa)\b",
+    r"akuma|exhentai|e-hentai|nhentai|hitomi|imhentai|hentaienvy|openhentai|toonfreak|utoon|manwa|"
+    r"hentaipaw|hentaiera|hentaifox|hentairead|hentai2read|tsumino|pururin|simplyhentai|ero-cluster|asmhentai|9hentai|3hentai|hentainexus)\b",
     re.I,
 )
 
@@ -64,20 +65,17 @@ def parse_eh_gdata_item(meta: dict[str, Any]) -> UpstreamHit | None:
 
 def _clean_latin_search_query(raw_title: str) -> str:
     txt = LATIN_NOISE_RE.sub(" ", raw_title or "")
-    txt = re.sub(r"[\[\]\(\)<>|/\\–—\-:]+", " ", txt)
-    txt = re.sub(r"\s+", " ", txt).strip()
-    if not txt or CJK_OR_KANA_RE.search(txt):
-        return ""
-    words = [w for w in txt.split(" ") if len(w) >= 2 and not w.isdigit()]
-    if len(words) < 2 or len(words) > 7:
-        return ""
-    # Skip pure domain strings or single generic phrases
-    joined = " ".join(words)
-    if "." in joined and " " not in joined:
-        return ""
-    if len(joined) < 7 or len(joined) > 60:
-        return ""
-    return joined
+    for seg in re.split(r"[|+＋｜]+", txt):
+        sub = re.sub(r"[\[\]\(\)<>/\\–—\-:]+", " ", seg)
+        sub = re.sub(r"\s+", " ", sub).strip()
+        if not sub or CJK_OR_KANA_RE.search(sub):
+            continue
+        words = [w for w in sub.split(" ") if len(w) >= 2 and not w.isdigit()]
+        if 2 <= len(words) <= 7:
+            joined = " ".join(words)
+            if 7 <= len(joined) <= 60:
+                return joined
+    return ""
 
 
 async def resolve_cross_site_metadata(hits: list[UpstreamHit], cfg: AppConfig) -> list[UpstreamHit]:

@@ -263,3 +263,35 @@ def test_author_catalog_expansion_and_fallback_tag_recall():
     assert fb_cands[0].score <= 52.0
     assert fb_cands[0].match_reasons[0] == "特征推测"
 
+
+def test_two_char_ocr_stopword_does_not_outrank_compound_plus_title():
+    from app.engines.ocr import extract_ocr_clues_from_lines
+
+    ocr_hits = extract_ocr_clues_from_lines([("昨天我可是", 0.96), ("可是", 0.95), ("禁曼天堂", 0.95)])
+    assert all("可是" not in h.title and "禁曼天堂" not in h.title for h in ocr_hits)
+
+    # Even if a 2-char OCR clue slips in, it must never outscore an exact '+' title segment match
+    clues = [
+        ExtractedClue(query="可是", kind="title", weight=0.95, source_engine="ocr"),
+        ExtractedClue(query="とろかし上手の高木さん", kind="title", weight=1.32, source_engine="google_lens"),
+    ]
+    noise_cand = {
+        "album_id": "1254520",
+        "title": "不可以看!可是又特彆想給你看!",
+        "author": "あきのじ",
+        "tags": [],
+    }
+    target_cand = {
+        "album_id": "187512",
+        "title": "[冊語草堂+變之人無修正] (C96) [ぽぽちち (八尋ぽち)] とろかし上手の高木さん + それでも步はハメてくる",
+        "author": "八尋ぽち",
+        "tags": [],
+    }
+    noise_score, _ = score_candidate(noise_cand, clues, [], ["可是"])
+    target_score, target_reasons = score_candidate(target_cand, clues, [], ["とろかし上手の高木さん"])
+    assert noise_score < 50.0
+    assert target_score >= 85.0
+    assert "核心书名高度匹配" in target_reasons
+    assert target_score > noise_score + 35.0
+
+

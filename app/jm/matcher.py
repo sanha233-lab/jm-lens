@@ -23,7 +23,7 @@ from app.jm.clue_extractor import (
 )
 
 JM_ID_URL_RE = re.compile(r"(?:18comic|jmcomic)[^/]*\/(?:album|photo)\/(\d{4,8})", re.I)
-CAND_SEGMENT_SPLIT_RE = re.compile(r"[\[\(【][^\[\]\(\)【】]*[\]\)】]|[|｜/／]+")
+CAND_SEGMENT_SPLIT_RE = re.compile(r"\[[^\]]*\]|【[^】]*】|\([^)]*\)|[|｜/／+＋]+")
 
 
 def build_jm_web_url(album_id: str, cfg: AppConfig) -> str:
@@ -124,11 +124,14 @@ def score_candidate(
                 sim = max(r, pr, ts)
                 if clue.source_engine == "ocr":
                     seg_pr = fuzz.partial_ratio(clue_norm, seg)
-                    if len(clue_norm) >= 2 and clue_norm in seg:
-                        entity_sim = 76.0 + min(14.0, len(clue_norm) * 3.0)
+                    if len(clue_norm) >= 3 and clue_norm in seg:
+                        entity_sim = 74.0 + min(16.0, len(clue_norm) * 2.5)
                         if entity_sim > sim:
                             sim = entity_sim
                         ocr_entity_hit = True
+                        clue_ocr_matched = True
+                    elif len(clue_norm) == 2 and clue_norm in seg:
+                        sim = min(sim, 48.0)
                         clue_ocr_matched = True
                     elif len(clue_norm) >= 5 and seg_pr >= 82.0 and len_ratio >= 0.50:
                         ocr_fuzzy_sim = 88.0 + min(10.0, len_ratio * 12.0)
