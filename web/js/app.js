@@ -46,6 +46,8 @@ const state = {
   currentJobId: "",
   currentThumbUrl: "",
   verifyingIds: new Set(),
+  prevScores: new Map(),
+  lastHeroSource: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -64,14 +66,17 @@ function runWithViewTransition(fn) {
   }
 }
 
+const THEME_ORDER = ["studio", "light", "dark"];
+const THEME_LABELS = { studio: "光学", light: "纸本", dark: "暗房" };
+
 function applyTheme(theme) {
-  const clean = theme === "dark" ? "dark" : "light";
+  const clean = THEME_ORDER.includes(theme) ? theme : "studio";
   document.documentElement.dataset.theme = clean;
   try {
     localStorage.setItem("jm_lens_theme", clean);
   } catch (_) {}
   const lbl = $("themeToggleLabel");
-  if (lbl) lbl.textContent = clean === "dark" ? "暗房" : "纸本";
+  if (lbl) lbl.textContent = THEME_LABELS[clean] || "光学";
   if (cropper) cropper.render();
 }
 
@@ -330,35 +335,65 @@ function renderJmCandidates(candidates, opts = {}) {
     firstRects.set(String(card.dataset.albumId), card.getBoundingClientRect());
   });
 
+  const nextScores = new Map();
+  state.jmCandidates.forEach((c) => {
+    nextScores.set(String(c.album_id), Math.round(Number(c.score || 0)));
+  });
+
   grid.innerHTML = state.jmCandidates
     .map((c, idx) => buildJmCardHtml(c, false, idx, !firstRects.has(String(c.album_id))))
     .join("");
   bindJmCardEvents(grid, state.jmCandidates);
 
-  if (firstRects.size > 0 && !prefersReducedMotion()) {
-    const moved = [];
+  if (!prefersReducedMotion()) {
+    // 1. FLIP position animation on reordered cards
+    if (firstRects.size > 0) {
+      const moved = [];
+      grid.querySelectorAll(".jm-card[data-album-id]").forEach((card) => {
+        const prev = firstRects.get(String(card.dataset.albumId));
+        if (!prev) return;
+        const next = card.getBoundingClientRect();
+        const dx = prev.left - next.left;
+        const dy = prev.top - next.top;
+        if (Math.abs(dx) > 1 || Math.abs(dy) > 1) {
+          card.style.transition = "none";
+          card.style.transform = `translate(${dx}px, ${dy}px)`;
+          moved.push(card);
+        }
+      });
+      if (moved.length) {
+        void grid.offsetHeight;
+        requestAnimationFrame(() => {
+          moved.forEach((card) => {
+            card.style.transition = "transform 0.38s cubic-bezier(0.22, 1, 0.36, 1)";
+            card.style.transform = "";
+          });
+        });
+      }
+    }
+
+    // 2. Smooth score badge count-up for newly appeared or improved scores
     grid.querySelectorAll(".jm-card[data-album-id]").forEach((card) => {
-      const prev = firstRects.get(String(card.dataset.albumId));
-      if (!prev) return;
-      const next = card.getBoundingClientRect();
-      const dx = prev.left - next.left;
-      const dy = prev.top - next.top;
-      if (Math.abs(dx) > 1 || Math.abs(dy) > 1) {
-        card.style.transition = "none";
-        card.style.transform = `translate(${dx}px, ${dy}px)`;
-        moved.push(card);
+      const aid = String(card.dataset.albumId);
+      const badge = card.querySelector(".jm-score-badge");
+      if (!badge) return;
+      const target = nextScores.get(aid) || 0;
+      const prevScore = state.prevScores.has(aid) ? state.prevScores.get(aid) : Math.max(0, Math.round(target * 0.55));
+      if (target > 0 && target !== prevScore) {
+        const startTs = performance.now();
+        const dur = 420;
+        const tick = (now) => {
+          const t = Math.min(1, (now - startTs) / dur);
+          const eased = 1 - Math.pow(1 - t, 3);
+          const cur = Math.round(prevScore + (target - prevScore) * eased);
+          badge.textContent = `${cur}% 匹配`;
+          if (t < 1) requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
       }
     });
-    if (moved.length) {
-      void grid.offsetHeight;
-      requestAnimationFrame(() => {
-        moved.forEach((card) => {
-          card.style.transition = "transform 0.38s cubic-bezier(0.22, 1, 0.36, 1)";
-          card.style.transform = "";
-        });
-      });
-    }
   }
+  state.prevScores = nextScores;
 }
 
 function buildJmCardHtml(c, isFavView = false, cardIdx = 0, isNew = false) {
@@ -374,7 +409,7 @@ function buildJmCardHtml(c, isFavView = false, cardIdx = 0, isNew = false) {
   const altVersions = Array.isArray(c.alt_versions) ? c.alt_versions : [];
 
   return `
-    <article class="jm-card ${c.is_fallback ? "is-fallback" : ""} ${isNew ? "is-new" : ""}" style="--card-idx:${cardIdx};" data-album-id="${escapeHtml(c.album_id)}">
+    <article class="jm-card ${c.is_fallback ? "is-fallback" : ""} ${isNew ? "is-new" : ""} ${isVerified ? "is-verified" : ""}" style="--card-idx:${cardIdx};" data-album-id="${escapeHtml(c.album_id)}">
       <div class="jm-cover-box" data-zoom-src="${escapeHtml(c.cover_url)}">
         <img src="${escapeHtml(c.cover_url)}" alt="${escapeHtml(c.title)}" loading="lazy"
              onerror="this.style.display='none';" />
@@ -448,7 +483,7 @@ function bindJmCardEvents(container, candidatesList) {
   container.querySelectorAll("[data-zoom-src]").forEach((box) => {
     box.addEventListener("click", (e) => {
       if (e.target.closest("button")) return;
-      openLightbox(box.dataset.zoomSrc);
+      openLightbox(box.dataset.zoomSrc, box.querySelector("img"));
     });
   });
 
@@ -521,7 +556,8 @@ function bindJmCardEvents(container, candidatesList) {
   container.querySelectorAll("[data-compare-id]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const item = byId.get(String(btn.dataset.compareId));
-      if (item) openCompareModal(item);
+      const coverEl = btn.closest(".jm-card")?.querySelector(".jm-cover-box img") || null;
+      if (item) openCompareModal(item, coverEl);
     });
   });
 
@@ -650,7 +686,7 @@ function renderUpstreamView() {
     .join("");
 
   listEl.querySelectorAll("[data-zoom-src]").forEach((img) => {
-    img.addEventListener("click", () => openLightbox(img.dataset.zoomSrc));
+    img.addEventListener("click", () => openLightbox(img.dataset.zoomSrc, img));
   });
   listEl.querySelectorAll("[data-open-ext]").forEach((btn) => {
     btn.addEventListener("click", () => ApiClient.openExternal(btn.dataset.openExt));
@@ -686,6 +722,7 @@ async function runImageSearch() {
   state.currentJobId = "";
   state.currentThumbUrl = "";
   state.verifyingIds.clear();
+  state.prevScores.clear();
   $("startSearchBtn").disabled = true;
   $("startSearchLabel").textContent = "正在识图搜索...";
   setScanningVisual(true);
@@ -1136,17 +1173,56 @@ function switchResultTab(tabName) {
   });
 }
 
-function openLightbox(src) {
+function openLightbox(src, sourceEl = null) {
   if (!src) return;
-  $("lightboxImg").src = src;
-  $("lightboxModal").classList.add("is-open");
+  const modal = $("lightboxModal");
+  const targetImg = $("lightboxImg");
+  const canMorph = Boolean(
+    sourceEl && document.contains(sourceEl) && typeof document.startViewTransition === "function" && !prefersReducedMotion()
+  );
+  targetImg.src = src;
+  if (!canMorph) {
+    state.lastHeroSource = null;
+    modal.classList.add("is-open");
+    return;
+  }
+  state.lastHeroSource = sourceEl;
+  sourceEl.style.viewTransitionName = "hero-cover";
+  const vt = document.startViewTransition(() => {
+    sourceEl.style.viewTransitionName = "";
+    targetImg.style.viewTransitionName = "hero-cover";
+    modal.classList.add("is-open");
+  });
+  vt.finished.finally(() => {
+    sourceEl.style.viewTransitionName = "";
+    targetImg.style.viewTransitionName = "";
+  });
 }
 
 function closeLightbox() {
-  $("lightboxModal").classList.remove("is-open");
+  const modal = $("lightboxModal");
+  if (!modal.classList.contains("is-open")) return;
+  const targetImg = $("lightboxImg");
+  const sourceEl = state.lastHeroSource && document.contains(state.lastHeroSource) ? state.lastHeroSource : null;
+  state.lastHeroSource = null;
+  if (sourceEl && typeof document.startViewTransition === "function" && !prefersReducedMotion()) {
+    targetImg.style.viewTransitionName = "hero-cover";
+    const vt = document.startViewTransition(() => {
+      targetImg.style.viewTransitionName = "";
+      modal.classList.remove("is-open");
+      sourceEl.style.viewTransitionName = "hero-cover";
+    });
+    vt.finished.finally(() => {
+      sourceEl.style.viewTransitionName = "";
+      targetImg.style.viewTransitionName = "";
+      if (!modal.classList.contains("is-open")) targetImg.src = "";
+    });
+    return;
+  }
+  modal.classList.remove("is-open");
   setTimeout(() => {
-    if (!$("lightboxModal").classList.contains("is-open")) {
-      $("lightboxImg").src = "";
+    if (!modal.classList.contains("is-open")) {
+      targetImg.src = "";
     }
   }, 240);
 }
@@ -1160,7 +1236,7 @@ function setCompareMode(mode) {
   });
 }
 
-function openCompareModal(cand) {
+function openCompareModal(cand, sourceEl = null) {
   const pm = cand?.page_match;
   if (!pm || !pm.match_thumb_url) return;
   const methodNames = { visual: "SIFT/ORB 几何实锤", ocr: "画面台词实锤", vlm: "VLM 视觉确认" };
@@ -1178,13 +1254,34 @@ function openCompareModal(cand) {
   const slider = $("compareCurtainSlider");
   if (slider) slider.value = "50";
   setCompareMode("side");
-  $("compareModal").classList.add("is-open");
+
+  const modal = $("compareModal");
+  const canMorph = Boolean(
+    sourceEl && document.contains(sourceEl) && typeof document.startViewTransition === "function" && !prefersReducedMotion()
+  );
+  if (canMorph) {
+    const targetImg = $("comparePageImg");
+    sourceEl.style.viewTransitionName = "hero-cover";
+    const vt = document.startViewTransition(() => {
+      sourceEl.style.viewTransitionName = "";
+      targetImg.style.viewTransitionName = "hero-cover";
+      modal.classList.add("is-open");
+    });
+    vt.finished.finally(() => {
+      sourceEl.style.viewTransitionName = "";
+      targetImg.style.viewTransitionName = "";
+    });
+  } else {
+    modal.classList.add("is-open");
+  }
 }
 
 function closeCompareModal() {
-  $("compareModal").classList.remove("is-open");
+  const modal = $("compareModal");
+  if (!modal.classList.contains("is-open")) return;
+  modal.classList.remove("is-open");
   setTimeout(() => {
-    if (!$("compareModal").classList.contains("is-open")) {
+    if (!modal.classList.contains("is-open")) {
       $("compareQueryImg").src = "";
       $("comparePageImg").src = "";
       $("compareCurtainBase").src = "";
@@ -1193,22 +1290,149 @@ function closeCompareModal() {
   }, 240);
 }
 
+/* ---------------- Spotlight & Raycast Command Palette ---------------- */
+
+function attachSpotlightTracking(containerId, cardSelector) {
+  const box = $(containerId);
+  if (!box) return;
+  box.addEventListener("pointermove", (e) => {
+    if (prefersReducedMotion()) return;
+    const card = e.target.closest(cardSelector);
+    if (!card) return;
+    const rect = card.getBoundingClientRect();
+    card.style.setProperty("--mx", `${e.clientX - rect.left}px`);
+    card.style.setProperty("--my", `${e.clientY - rect.top}px`);
+  });
+}
+
+let cmdItems = [];
+let cmdSelectedIdx = 0;
+
+function buildCommandCatalog(queryRaw) {
+  const q = (queryRaw || "").trim();
+  const base = [
+    { group: "风格", title: "切换界面风格：光学暗室 (Linear × Eagle × Lens)", hint: "Studio", action: () => runWithViewTransition(() => applyTheme("studio")) },
+    { group: "风格", title: "切换界面风格：Are.na 纸本浅色", hint: "Paper", action: () => runWithViewTransition(() => applyTheme("light")) },
+    { group: "风格", title: "切换界面风格：Are.na 暗房墨黑", hint: "Dark", action: () => runWithViewTransition(() => applyTheme("dark")) },
+    { group: "模式", title: "切换为「深度冗余」3 波搜索", hint: "Deep", action: () => { state.searchMode = "deep"; updateSearchModeSwitch(); ApiClient.saveConfig({ search_mode: "deep" }).catch(() => {}); } },
+    { group: "模式", title: "切换为「极速」单波并发搜索", hint: "Fast", action: () => { state.searchMode = "fast"; updateSearchModeSwitch(); ApiClient.saveConfig({ search_mode: "fast" }).catch(() => {}); } },
+    { group: "导航", title: "前往「搜图工作台」", hint: "Search", action: () => switchMainView("search") },
+    { group: "导航", title: "前往「搜索历史」", hint: "History", action: () => switchMainView("history") },
+    { group: "导航", title: "前往「车牌收藏夹」", hint: "Favorites", action: () => switchMainView("favorites") },
+    { group: "工具", title: "打开设置与网络/WD14 模型面板", hint: "Settings", action: () => openSettings() },
+    { group: "工具", title: "立即运行全引擎连通性诊断", hint: "Test", action: () => { openSettings(); runConnectivityTest(); } },
+  ];
+  if (state.selectedFile && !state.searching) {
+    base.unshift({ group: "执行", title: "立即开始当前截图识图 (Ctrl+Enter)", hint: "Run", action: () => runImageSearch() });
+  }
+  if (state.selectedFile) {
+    base.push({ group: "画布", title: "自动去黑边 / 手机阅读器边框", hint: "Trim", action: () => handleAutoTrim() });
+  }
+  for (const [eng, label] of Object.entries(ENGINE_LABELS)) {
+    const on = Boolean(state.activeEngines[eng]);
+    base.push({
+      group: "引擎",
+      title: `${on ? "关闭" : "启用"}引擎：${label}`,
+      hint: on ? "ON" : "OFF",
+      action: () => {
+        state.activeEngines[eng] = !state.activeEngines[eng];
+        renderEnginePillsStatus(state.searching);
+        ApiClient.saveConfig({ engines: state.activeEngines }).catch(() => {});
+      },
+    });
+  }
+
+  const ql = q.toLowerCase();
+  const filtered = ql
+    ? base.filter((it) => it.title.toLowerCase().includes(ql) || it.group.toLowerCase().includes(ql) || it.hint.toLowerCase().includes(ql))
+    : base;
+
+  if (q) {
+    filtered.unshift({
+      group: "直搜",
+      title: `在禁漫站内直接搜索：「${q}」`,
+      hint: "Enter",
+      action: () => {
+        switchMainView("search");
+        switchResultTab("jm");
+        $("manualJmInput").value = q;
+        runManualJmSearch(q);
+      },
+    });
+  }
+  return filtered;
+}
+
+function renderCmdPaletteList() {
+  const listEl = $("cmdPaletteList");
+  const q = $("cmdPaletteInput")?.value || "";
+  cmdItems = buildCommandCatalog(q);
+  if (cmdSelectedIdx >= cmdItems.length) cmdSelectedIdx = Math.max(0, cmdItems.length - 1);
+  if (!cmdItems.length) {
+    listEl.innerHTML = `<div class="diag-placeholder" style="padding:14px;text-align:center;">无匹配命令</div>`;
+    return;
+  }
+  listEl.innerHTML = cmdItems
+    .map(
+      (it, idx) => `
+      <button type="button" class="cmd-item ${idx === cmdSelectedIdx ? "is-selected" : ""}" data-cmd-idx="${idx}">
+        <span class="cmd-item-main">
+          <span class="cmd-item-group">${escapeHtml(it.group)}</span>
+          <span class="cmd-item-title">${escapeHtml(it.title)}</span>
+        </span>
+        <span class="cmd-item-hint">${escapeHtml(it.hint)}</span>
+      </button>`
+    )
+    .join("");
+  listEl.querySelectorAll(".cmd-item").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const idx = Number(btn.dataset.cmdIdx);
+      const chosen = cmdItems[idx];
+      closeCmdPalette();
+      if (chosen) chosen.action();
+    });
+  });
+}
+
+function openCmdPalette() {
+  const modal = $("cmdPaletteModal");
+  if (!modal) return;
+  cmdSelectedIdx = 0;
+  const input = $("cmdPaletteInput");
+  if (input) input.value = "";
+  renderCmdPaletteList();
+  modal.classList.add("is-open");
+  requestAnimationFrame(() => input && input.focus());
+}
+
+function closeCmdPalette() {
+  const modal = $("cmdPaletteModal");
+  if (modal) modal.classList.remove("is-open");
+}
+
 /* ---------------- Bootstrap ---------------- */
 
 async function initApp() {
-  let savedTheme = "light";
+  let savedTheme = "studio";
   try {
-    savedTheme = localStorage.getItem("jm_lens_theme") === "dark" ? "dark" : "light";
+    const raw = localStorage.getItem("jm_lens_theme");
+    if (THEME_ORDER.includes(raw)) savedTheme = raw;
   } catch (_) {}
   applyTheme(savedTheme);
 
   const themeBtn = $("themeToggleBtn");
   if (themeBtn) {
     themeBtn.addEventListener("click", () => {
-      const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+      const cur = document.documentElement.dataset.theme || "studio";
+      const next = THEME_ORDER[(THEME_ORDER.indexOf(cur) + 1) % THEME_ORDER.length];
       runWithViewTransition(() => applyTheme(next));
     });
   }
+
+  attachSpotlightTracking("jmResultsGrid", ".jm-card");
+  attachSpotlightTracking("favoritesGrid", ".jm-card");
+  attachSpotlightTracking("historyGrid", ".history-card");
+  attachSpotlightTracking("engineStatusStrip", ".eng-status-card");
 
   cropper = new ImageCropper($("cropCanvas"), (size) => {
     $("cropSizeBadge").textContent = `${size.w} × ${size.h} px`;
@@ -1362,9 +1586,54 @@ async function initApp() {
     }
   });
 
+  if ($("openCmdPaletteBtn")) {
+    $("openCmdPaletteBtn").addEventListener("click", openCmdPalette);
+  }
+  if ($("cmdPaletteModal")) {
+    $("cmdPaletteModal").addEventListener("click", (e) => {
+      if (e.target === $("cmdPaletteModal")) closeCmdPalette();
+    });
+  }
+  if ($("cmdPaletteInput")) {
+    $("cmdPaletteInput").addEventListener("input", () => {
+      cmdSelectedIdx = 0;
+      renderCmdPaletteList();
+    });
+    $("cmdPaletteInput").addEventListener("keydown", (e) => {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        if (cmdItems.length) {
+          cmdSelectedIdx = (cmdSelectedIdx + 1) % cmdItems.length;
+          renderCmdPaletteList();
+        }
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        if (cmdItems.length) {
+          cmdSelectedIdx = (cmdSelectedIdx - 1 + cmdItems.length) % cmdItems.length;
+          renderCmdPaletteList();
+        }
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        const chosen = cmdItems[cmdSelectedIdx];
+        closeCmdPalette();
+        if (chosen) chosen.action();
+      }
+    });
+  }
+
   // Keyboard shortcuts
   window.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+      e.preventDefault();
+      if ($("cmdPaletteModal")?.classList.contains("is-open")) {
+        closeCmdPalette();
+      } else {
+        openCmdPalette();
+      }
+      return;
+    }
     if (e.key === "Escape") {
+      closeCmdPalette();
       closeLightbox();
       closeCompareModal();
       closeSettings();

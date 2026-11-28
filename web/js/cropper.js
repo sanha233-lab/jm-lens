@@ -231,13 +231,15 @@ class ImageCropper {
 
     const b = this._cropBoxPixels();
 
-    const isDark = document.documentElement.dataset.theme === "dark";
-    const inkColor = isDark ? "#ecece8" : "#141413";
-    const contrastFill = isDark ? "#141412" : "#ffffff";
+    const theme = document.documentElement.dataset.theme || "studio";
+    const isStudio = theme === "studio";
+    const isDark = theme === "dark";
+    const inkColor = isStudio ? "#22d3ee" : isDark ? "#ecece8" : "#141413";
+    const contrastFill = isStudio ? "#090a0d" : isDark ? "#141412" : "#ffffff";
 
     // Dimmed exterior mask
     ctx.save();
-    ctx.fillStyle = isDark ? "rgba(10, 10, 9, 0.62)" : "rgba(20, 20, 19, 0.44)";
+    ctx.fillStyle = isDark || isStudio ? "rgba(8, 9, 13, 0.62)" : "rgba(20, 20, 19, 0.44)";
     ctx.beginPath();
     ctx.rect(dx, dy, dw, dh);
     ctx.rect(b.x, b.y, b.w, b.h);

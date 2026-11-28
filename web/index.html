@@ -60,12 +60,12 @@
       </nav>
 
       <div class="rail-footer">
-        <button type="button" id="themeToggleBtn" class="theme-btn" title="切换纸本亮色 / 暗房深色主题">
+        <button type="button" id="themeToggleBtn" class="theme-btn" title="切换界面风格：光学暗室 / 纸本归档 / 暗房墨黑">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
             <circle cx="12" cy="12" r="4"/>
             <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
           </svg>
-          <span id="themeToggleLabel">纸本</span>
+          <span id="themeToggleLabel">光学</span>
         </button>
 
         <div id="proxyIndicator" class="proxy-pill" title="代理状态检查中...">
@@ -265,12 +265,18 @@
                 <span id="stepperProgressFill"></span>
               </div>
 
-              <div class="view-tabs">
-                <button type="button" class="tab-btn active" data-tab="jm">
-                  禁漫匹配 <span id="jmCountPill" class="tab-count">0</span>
-                </button>
-                <button type="button" class="tab-btn" data-tab="upstream">
-                  外站原始结果 <span id="upstreamCountPill" class="tab-count">0</span>
+              <div class="tabs-bar-row">
+                <div class="view-tabs">
+                  <button type="button" class="tab-btn active" data-tab="jm">
+                    禁漫匹配 <span id="jmCountPill" class="tab-count">0</span>
+                  </button>
+                  <button type="button" class="tab-btn" data-tab="upstream">
+                    外站原始结果 <span id="upstreamCountPill" class="tab-count">0</span>
+                  </button>
+                </div>
+                <button type="button" id="openCmdPaletteBtn" class="cmd-trigger-btn" title="打开快捷命令面板 (Ctrl+K)">
+                  <span>快捷命令</span>
+                  <span class="cmd-kbd">Ctrl+K</span>
                 </button>
               </div>
             </header>
@@ -549,6 +555,21 @@
           <span id="compareCurtainTargetLabel">右侧：命中内页 →</span>
         </div>
       </div>
+    </div>
+  </div>
+
+  <!-- Command Palette (Ctrl+K) -->
+  <div id="cmdPaletteModal" class="cmd-modal">
+    <div class="cmd-dialog">
+      <div class="cmd-input-row">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="icon-xs input-icon">
+          <circle cx="11" cy="11" r="7"/>
+          <path d="m21 21-4.3-4.3"/>
+        </svg>
+        <input id="cmdPaletteInput" type="text" class="cmd-input" placeholder="输入命令、切换风格，或直接输入 JM 车牌号/画师名站内直搜..." />
+        <span class="cmd-kbd">Esc</span>
+      </div>
+      <div id="cmdPaletteList" class="cmd-list"></div>
     </div>
   </div>
 

@@ -1,9 +1,61 @@
 /* ==========================================================================
-   JM Lens — Are.na Archival Workbench Design System
-   Dual-Theme (Paper Light default / Ink Darkroom) + Tactile Archival Motion
+   JM Lens — Multi-Theme Archival & Optical Lens Design System
+   Studio (Linear x Eagle x Optical Lens default) / Paper / Ink Darkroom
    ========================================================================== */
 
+@property --beam-angle {
+  syntax: "<angle>";
+  initial-value: 0deg;
+  inherits: false;
+}
+
 :root,
+[data-theme="studio"] {
+  --bg-canvas: #090a0d;
+  --bg-rail: #0d0f14;
+  --bg-panel: #11131a;
+  --bg-card: #151821;
+  --bg-subtle: #1b1f2b;
+  --bg-elevated: #232838;
+  --bg-input: #0d0f15;
+
+  --border: rgba(255, 255, 255, 0.085);
+  --border-strong: rgba(255, 255, 255, 0.17);
+
+  --text-primary: #f3f5f8;
+  --text-secondary: #9aa3b5;
+  --text-muted: #646d82;
+
+  --ink: #22d3ee;
+  --ink-contrast: #051318;
+
+  --ok: #10b981;
+  --ok-soft: rgba(16, 185, 129, 0.14);
+  --ok-border: rgba(16, 185, 129, 0.45);
+
+  --warn: #f59e0b;
+  --warn-soft: rgba(245, 158, 11, 0.14);
+  --warn-border: rgba(245, 158, 11, 0.42);
+
+  --err: #f43f5e;
+  --err-soft: rgba(244, 63, 94, 0.14);
+  --err-border: rgba(244, 63, 94, 0.45);
+
+  --grid-dot: rgba(255, 255, 255, 0.055);
+  --backdrop-tint: rgba(5, 6, 10, 0.72);
+  --scan-beam: rgba(34, 211, 238, 0.28);
+  --spotlight: rgba(34, 211, 238, 0.11);
+
+  --radius: 7px;
+  --radius-sm: 5px;
+  --radius-md: 8px;
+  --font-sans: "Inter", "PingFang SC", "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-spring: cubic-bezier(0.22, 1.15, 0.36, 1);
+}
+
 [data-theme="light"] {
   --bg-canvas: #f7f7f5;
   --bg-rail: #f1f1ee;
@@ -38,6 +90,7 @@
   --grid-dot: rgba(20, 20, 19, 0.08);
   --backdrop-tint: rgba(20, 20, 19, 0.38);
   --scan-beam: rgba(20, 20, 19, 0.14);
+  --spotlight: rgba(20, 20, 19, 0.055);
 
   --radius: 2px;
   --radius-sm: 2px;
@@ -83,6 +136,10 @@
   --grid-dot: rgba(236, 236, 232, 0.075);
   --backdrop-tint: rgba(10, 10, 9, 0.68);
   --scan-beam: rgba(236, 236, 232, 0.16);
+  --spotlight: rgba(236, 236, 232, 0.075);
+  --radius: 2px;
+  --radius-sm: 2px;
+  --radius-md: 2px;
 }
 
 * {
@@ -577,6 +634,10 @@ body {
   border-color: var(--ink);
 }
 
+[data-theme="studio"] .canvas-wrap.is-scanning {
+  box-shadow: inset 0 0 28px rgba(34, 211, 238, 0.12);
+}
+
 .canvas-wrap::after {
   content: "";
   position: absolute;
@@ -586,18 +647,22 @@ body {
   background: linear-gradient(
     to bottom,
     transparent 0%,
-    var(--scan-beam) 47%,
+    var(--scan-beam) 44%,
     var(--ink) 50%,
-    var(--scan-beam) 53%,
+    var(--scan-beam) 56%,
     transparent 100%
   );
-  background-size: 100% 38px;
+  background-size: 100% 48px;
   background-repeat: no-repeat;
+}
+
+[data-theme="studio"] .canvas-wrap::after {
+  mix-blend-mode: screen;
 }
 
 .canvas-wrap.is-scanning::after {
   opacity: 1;
-  animation: scanSweep 1.6s linear infinite;
+  animation: scanSweep 1.5s linear infinite;
 }
 
 #cropCanvas {
@@ -1254,14 +1319,46 @@ body {
   align-items: start;
 }
 
+@keyframes spinBeam {
+  to {
+    --beam-angle: 360deg;
+  }
+}
+
 .jm-card {
+  position: relative;
   background: var(--bg-card);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  transition: border-color 0.16s ease, box-shadow 0.2s ease;
+  transition: border-color 0.16s ease, box-shadow 0.2s ease, transform 0.2s var(--ease-out-expo);
+}
+
+[data-theme="studio"] .jm-card,
+[data-theme="studio"] .history-card,
+[data-theme="studio"] .eng-status-card {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+
+.jm-card::before,
+.history-card::before,
+.eng-status-card::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  z-index: 2;
+  background: radial-gradient(240px circle at var(--mx, -999px) var(--my, -999px), var(--spotlight), transparent 68%);
+  transition: opacity 0.2s ease;
+}
+
+.jm-card:hover::before,
+.history-card:hover::before,
+.eng-status-card:hover::before {
+  opacity: 1;
 }
 
 .jm-card.is-new {
@@ -1271,6 +1368,32 @@ body {
 
 .jm-card:hover {
   border-color: var(--ink);
+}
+
+.jm-card.is-verified {
+  border-color: var(--ok-border);
+}
+
+.jm-card.is-verified::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  padding: 1.5px;
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: 3;
+  background: conic-gradient(
+    from var(--beam-angle),
+    transparent 68%,
+    var(--ok) 84%,
+    #6ee7b7 92%,
+    transparent 100%
+  );
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  animation: spinBeam 3.4s linear infinite;
 }
 
 .jm-card.is-fallback {
@@ -1702,6 +1825,8 @@ body {
 }
 
 .eng-status-card {
+  position: relative;
+  overflow: hidden;
   background: var(--bg-panel);
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -1884,6 +2009,8 @@ body {
 }
 
 .history-card {
+  position: relative;
+  overflow: hidden;
   background: var(--bg-panel);
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -2456,6 +2583,171 @@ body {
   background: var(--err);
   border-color: var(--err);
   color: #ffffff;
+}
+
+/* Shared-Element Hero Morph & Tabs Bar Cmd-K Button */
+::view-transition-old(hero-cover),
+::view-transition-new(hero-cover) {
+  animation-duration: 0.3s;
+  animation-timing-function: var(--ease-out-expo);
+}
+
+.tabs-bar-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.cmd-trigger-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  margin-bottom: 4px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--bg-canvas);
+  color: var(--text-secondary);
+  font-size: 11px;
+  cursor: pointer;
+  transition: border-color 0.14s ease, color 0.14s ease, background-color 0.14s ease;
+}
+
+.cmd-trigger-btn:hover {
+  color: var(--text-primary);
+  border-color: var(--ink);
+  background: var(--bg-subtle);
+}
+
+.cmd-kbd {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  padding: 0 4px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  color: var(--text-muted);
+}
+
+/* Raycast-style Command Palette (Ctrl+K) */
+.cmd-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 98;
+  background: var(--backdrop-tint);
+  backdrop-filter: blur(8px);
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: min(14vh, 110px);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity 0.18s ease, visibility 0.18s ease;
+}
+
+.cmd-modal.is-open {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+}
+
+.cmd-dialog {
+  width: min(560px, 92vw);
+  background: var(--bg-panel);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  overflow: hidden;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.45);
+  transform: translateY(-6px) scale(0.98);
+  transition: transform 0.22s var(--ease-out-expo);
+}
+
+.cmd-modal.is-open .cmd-dialog {
+  transform: translateY(0) scale(1);
+}
+
+.cmd-input-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 11px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-canvas);
+}
+
+.cmd-input {
+  flex: 1;
+  background: transparent;
+  border: none;
+  outline: none;
+  color: var(--text-primary);
+  font-size: 13.5px;
+  font-family: var(--font-sans);
+}
+
+.cmd-list {
+  max-height: min(52vh, 360px);
+  overflow-y: auto;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.cmd-item {
+  width: 100%;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  text-align: left;
+  cursor: pointer;
+  font-size: 12.5px;
+  transition: background-color 0.1s ease, color 0.1s ease, border-color 0.1s ease;
+}
+
+.cmd-item:hover,
+.cmd-item.is-selected {
+  background: var(--bg-subtle);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.cmd-item-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.cmd-item-group {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  padding: 1px 5px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.cmd-item-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.cmd-item-hint {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-muted);
+  flex-shrink: 0;
 }
 
 /* Reduced Motion Respect */
