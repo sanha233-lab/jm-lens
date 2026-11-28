@@ -52,6 +52,36 @@ const $ = (id) => document.getElementById(id);
 
 let cropper = null;
 
+function prefersReducedMotion() {
+  return window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
+function runWithViewTransition(fn) {
+  if (typeof document.startViewTransition === "function" && !prefersReducedMotion()) {
+    document.startViewTransition(fn);
+  } else {
+    fn();
+  }
+}
+
+function applyTheme(theme) {
+  const clean = theme === "dark" ? "dark" : "light";
+  document.documentElement.dataset.theme = clean;
+  try {
+    localStorage.setItem("jm_lens_theme", clean);
+  } catch (_) {}
+  const lbl = $("themeToggleLabel");
+  if (lbl) lbl.textContent = clean === "dark" ? "暗房" : "纸本";
+  if (cropper) cropper.render();
+}
+
+function setScanningVisual(active) {
+  const wrap = document.querySelector(".canvas-wrap");
+  if (wrap) wrap.classList.toggle("is-scanning", Boolean(active));
+  const btn = $("startSearchBtn");
+  if (btn) btn.classList.toggle("is-busy", Boolean(active));
+}
+
 function showToast(message, kind = "info") {
   const container = $("toastContainer");
   const el = document.createElement("div");
@@ -181,6 +211,7 @@ async function handleAutoTrim() {
 
 function setStepperStage(stageName, text = "") {
   const order = ["upstream", "clues", "jm", "deep", "verify"];
+  const pctMap = { upstream: "18%", clues: "36%", jm: "58%", deep: "78%", verify: "90%", complete: "100%" };
   const idx = order.indexOf(stageName);
   document.querySelectorAll("#pipelineStepper .step-item").forEach((el) => {
     const step = el.dataset.step;
@@ -194,6 +225,11 @@ function setStepperStage(stageName, text = "") {
       el.classList.add("active");
     }
   });
+  const fill = $("stepperProgressFill");
+  if (fill) {
+    fill.style.width = pctMap[stageName] || "0%";
+    fill.classList.toggle("is-complete", stageName === "complete");
+  }
   $("pipelineStatusText").textContent = text;
 }
 
@@ -245,8 +281,8 @@ function renderCluesChips(clues) {
   box.classList.remove("hidden");
   box.innerHTML = clues
     .map(
-      (c) => `
-      <button type="button" class="clue-chip" data-query="${escapeHtml(c.query)}" title="点击立即用此线索搜禁漫: ${escapeHtml(c.query)}">
+      (c, idx) => `
+      <button type="button" class="clue-chip" style="--chip-idx:${idx};" data-query="${escapeHtml(c.query)}" title="点击立即用此线索搜禁漫: ${escapeHtml(c.query)}">
         <span class="clue-chip-kind">${escapeHtml(c.label || c.kind)}</span>
         <span class="clue-chip-text">${escapeHtml(c.query)}</span>
       </button>`
@@ -288,11 +324,44 @@ function renderJmCandidates(candidates, opts = {}) {
   showJmSkeleton(false);
   empty.classList.add("hidden");
   grid.classList.remove("hidden");
-  grid.innerHTML = state.jmCandidates.map((c) => buildJmCardHtml(c)).join("");
+
+  const firstRects = new Map();
+  grid.querySelectorAll(".jm-card[data-album-id]").forEach((card) => {
+    firstRects.set(String(card.dataset.albumId), card.getBoundingClientRect());
+  });
+
+  grid.innerHTML = state.jmCandidates
+    .map((c, idx) => buildJmCardHtml(c, false, idx, !firstRects.has(String(c.album_id))))
+    .join("");
   bindJmCardEvents(grid, state.jmCandidates);
+
+  if (firstRects.size > 0 && !prefersReducedMotion()) {
+    const moved = [];
+    grid.querySelectorAll(".jm-card[data-album-id]").forEach((card) => {
+      const prev = firstRects.get(String(card.dataset.albumId));
+      if (!prev) return;
+      const next = card.getBoundingClientRect();
+      const dx = prev.left - next.left;
+      const dy = prev.top - next.top;
+      if (Math.abs(dx) > 1 || Math.abs(dy) > 1) {
+        card.style.transition = "none";
+        card.style.transform = `translate(${dx}px, ${dy}px)`;
+        moved.push(card);
+      }
+    });
+    if (moved.length) {
+      void grid.offsetHeight;
+      requestAnimationFrame(() => {
+        moved.forEach((card) => {
+          card.style.transition = "transform 0.38s cubic-bezier(0.22, 1, 0.36, 1)";
+          card.style.transform = "";
+        });
+      });
+    }
+  }
 }
 
-function buildJmCardHtml(c, isFavView = false) {
+function buildJmCardHtml(c, isFavView = false, cardIdx = 0, isNew = false) {
   const isFav = state.favoritesMap.has(String(c.album_id)) || Boolean(c.is_favorite);
   const score = Number(c.score || 0);
   const scoreCls = score >= 78 ? "jm-score-high" : score >= 52 ? "jm-score-mid" : "jm-score-low";
@@ -305,7 +374,7 @@ function buildJmCardHtml(c, isFavView = false) {
   const altVersions = Array.isArray(c.alt_versions) ? c.alt_versions : [];
 
   return `
-    <article class="jm-card ${c.is_fallback ? "is-fallback" : ""}" data-album-id="${escapeHtml(c.album_id)}">
+    <article class="jm-card ${c.is_fallback ? "is-fallback" : ""} ${isNew ? "is-new" : ""}" style="--card-idx:${cardIdx};" data-album-id="${escapeHtml(c.album_id)}">
       <div class="jm-cover-box" data-zoom-src="${escapeHtml(c.cover_url)}">
         <img src="${escapeHtml(c.cover_url)}" alt="${escapeHtml(c.title)}" loading="lazy"
              onerror="this.style.display='none';" />
@@ -349,9 +418,10 @@ function buildJmCardHtml(c, isFavView = false) {
           <div class="jm-alt-wrap">
             <button type="button" class="jm-alt-toggle" data-alt-toggle="${escapeHtml(c.album_id)}">
               <span>还有 ${escapeHtml(altVersions.length)} 个同作版本（汉化/生肉/分册）</span>
-              <span>▾</span>
+              <span class="jm-alt-caret">▾</span>
             </button>
-            <div class="jm-alt-list hidden" data-alt-list="${escapeHtml(c.album_id)}">
+            <div class="jm-alt-list" data-alt-list="${escapeHtml(c.album_id)}">
+              <div class="jm-alt-list-inner">
               ${altVersions.map((alt) => `
                 <div class="jm-alt-row">
                   <div class="jm-alt-info">
@@ -365,6 +435,7 @@ function buildJmCardHtml(c, isFavView = false) {
                   </div>
                 </div>
               `).join("")}
+              </div>
             </div>
           </div>` : ""}
       </div>
@@ -386,6 +457,14 @@ function bindJmCardEvents(container, candidatesList) {
       const val = formatJmCopyValue(btn.dataset.copyId);
       await copyTextSafe(val);
       showToast(`已复制车牌号: ${val}`, "ok");
+      if (!btn.dataset.origLabel) btn.dataset.origLabel = btn.textContent;
+      btn.classList.add("is-copied");
+      btn.textContent = "✓ 已复制";
+      clearTimeout(btn._copyResetTimer);
+      btn._copyResetTimer = setTimeout(() => {
+        btn.classList.remove("is-copied");
+        btn.textContent = btn.dataset.origLabel || btn.textContent;
+      }, 1100);
     });
   });
 
@@ -434,9 +513,8 @@ function bindJmCardEvents(container, candidatesList) {
 
   container.querySelectorAll("[data-alt-toggle]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      const aid = btn.dataset.altToggle;
-      const list = container.querySelector(`[data-alt-list="${CSS.escape(aid)}"]`);
-      if (list) list.classList.toggle("hidden");
+      const wrap = btn.closest(".jm-alt-wrap");
+      if (wrap) wrap.classList.toggle("is-open");
     });
   });
 
@@ -610,6 +688,7 @@ async function runImageSearch() {
   state.verifyingIds.clear();
   $("startSearchBtn").disabled = true;
   $("startSearchLabel").textContent = "正在识图搜索...";
+  setScanningVisual(true);
   $("jmResultsGrid").classList.add("hidden");
   $("jmEmptyState").classList.add("hidden");
   $("jmCountPill").textContent = "0";
@@ -655,6 +734,7 @@ async function runImageSearch() {
       },
       complete: (payload) => {
         state.searching = false;
+        setScanningVisual(false);
         $("startSearchBtn").disabled = false;
         $("startSearchLabel").textContent = "开始识图并反查禁漫";
         renderEnginePillsStatus(false);
@@ -663,6 +743,7 @@ async function runImageSearch() {
       },
       error: (errData) => {
         state.searching = false;
+        setScanningVisual(false);
         showJmSkeleton(false);
         $("startSearchBtn").disabled = false;
         $("startSearchLabel").textContent = "开始识图并反查禁漫";
@@ -673,6 +754,7 @@ async function runImageSearch() {
       streamError: () => {
         if (state.searching) {
           state.searching = false;
+          setScanningVisual(false);
           showJmSkeleton(false);
           $("startSearchBtn").disabled = false;
           $("startSearchLabel").textContent = "开始识图并反查禁漫";
@@ -682,6 +764,7 @@ async function runImageSearch() {
     });
   } catch (err) {
     state.searching = false;
+    setScanningVisual(false);
     showJmSkeleton(false);
     $("startSearchBtn").disabled = false;
     $("startSearchLabel").textContent = "开始识图并反查禁漫";
@@ -850,6 +933,8 @@ function updateProxyIndicator(cfg) {
 }
 
 function updateSearchModeSwitch() {
+  const group = $("searchModeSwitch");
+  if (group) group.classList.toggle("is-fast", state.searchMode === "fast");
   document.querySelectorAll("#searchModeSwitch .mode-pill").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.mode === state.searchMode);
   });
@@ -942,14 +1027,14 @@ async function triggerWd14Download() {
 
 function openSettings() {
   if (state.config) populateSettingsForm(state.config);
-  $("settingsBackdrop").classList.remove("hidden");
-  $("settingsDrawer").classList.remove("hidden");
+  $("settingsBackdrop").classList.add("is-open");
+  $("settingsDrawer").classList.add("is-open");
   refreshWd14ModelStatus();
 }
 
 function closeSettings() {
-  $("settingsBackdrop").classList.add("hidden");
-  $("settingsDrawer").classList.add("hidden");
+  $("settingsBackdrop").classList.remove("is-open");
+  $("settingsDrawer").classList.remove("is-open");
   if (wd14PollTimer) {
     clearInterval(wd14PollTimer);
     wd14PollTimer = null;
@@ -1028,34 +1113,51 @@ async function runConnectivityTest() {
 /* ---------------- View Switching & Lightbox ---------------- */
 
 function switchMainView(viewName) {
-  document.querySelectorAll(".rail-btn[data-view]").forEach((btn) => {
-    btn.classList.toggle("active", btn.dataset.view === viewName);
-  });
-  document.querySelectorAll(".main-content > .view").forEach((v) => {
-    v.classList.toggle("active", v.id === `view-${viewName}`);
+  runWithViewTransition(() => {
+    document.querySelectorAll(".rail-btn[data-view]").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.view === viewName);
+    });
+    document.querySelectorAll(".main-content > .view").forEach((v) => {
+      v.classList.toggle("active", v.id === `view-${viewName}`);
+    });
   });
   if (viewName === "history") refreshHistory();
   if (viewName === "favorites") refreshFavorites();
 }
 
 function switchResultTab(tabName) {
-  document.querySelectorAll(".tab-btn[data-tab]").forEach((btn) => {
-    btn.classList.toggle("active", btn.dataset.tab === tabName);
-  });
-  document.querySelectorAll(".tab-pane").forEach((pane) => {
-    pane.classList.toggle("active", pane.id === `tab-${tabName}`);
+  runWithViewTransition(() => {
+    document.querySelectorAll(".tab-btn[data-tab]").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.tab === tabName);
+    });
+    document.querySelectorAll(".tab-pane").forEach((pane) => {
+      pane.classList.toggle("active", pane.id === `tab-${tabName}`);
+    });
   });
 }
 
 function openLightbox(src) {
   if (!src) return;
   $("lightboxImg").src = src;
-  $("lightboxModal").classList.remove("hidden");
+  $("lightboxModal").classList.add("is-open");
 }
 
 function closeLightbox() {
-  $("lightboxModal").classList.add("hidden");
-  $("lightboxImg").src = "";
+  $("lightboxModal").classList.remove("is-open");
+  setTimeout(() => {
+    if (!$("lightboxModal").classList.contains("is-open")) {
+      $("lightboxImg").src = "";
+    }
+  }, 240);
+}
+
+function setCompareMode(mode) {
+  const isCurtain = mode === "curtain";
+  $("compareSideGrid").classList.toggle("hidden", isCurtain);
+  $("compareCurtainPane").classList.toggle("hidden", !isCurtain);
+  document.querySelectorAll("#compareModeSwitch .compare-mode-btn").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.compareMode === (isCurtain ? "curtain" : "side"));
+  });
 }
 
 function openCompareModal(cand) {
@@ -1065,20 +1167,49 @@ function openCompareModal(cand) {
   $("compareTitle").textContent = `JM${cand.album_id} · ${methodNames[pm.method] || "内页对照"}`;
   $("compareSubtitle").textContent = `第 ${pm.page_index} / ${pm.total_pages || "?"} 页 · 内点 ${pm.inliers || 0} · 置信度 ${Number(pm.confidence || 0).toFixed(1)}%${pm.note ? ` · ${pm.note}` : ""}`;
   $("compareTargetLabel").textContent = `JM${cand.album_id} 第 ${pm.page_index} 页`;
-  $("compareQueryImg").src = state.currentThumbUrl || cand.cover_url || "";
+  $("compareCurtainTargetLabel").textContent = `右侧：JM${cand.album_id} 第 ${pm.page_index} 页 →`;
+  const qSrc = state.currentThumbUrl || cand.cover_url || "";
+  $("compareQueryImg").src = qSrc;
   $("comparePageImg").src = pm.match_thumb_url;
-  $("compareModal").classList.remove("hidden");
+  $("compareCurtainBase").src = pm.match_thumb_url;
+  $("compareCurtainTop").src = qSrc;
+  const stage = $("compareCurtainStage");
+  if (stage) stage.style.setProperty("--curtain", "50%");
+  const slider = $("compareCurtainSlider");
+  if (slider) slider.value = "50";
+  setCompareMode("side");
+  $("compareModal").classList.add("is-open");
 }
 
 function closeCompareModal() {
-  $("compareModal").classList.add("hidden");
-  $("compareQueryImg").src = "";
-  $("comparePageImg").src = "";
+  $("compareModal").classList.remove("is-open");
+  setTimeout(() => {
+    if (!$("compareModal").classList.contains("is-open")) {
+      $("compareQueryImg").src = "";
+      $("comparePageImg").src = "";
+      $("compareCurtainBase").src = "";
+      $("compareCurtainTop").src = "";
+    }
+  }, 240);
 }
 
 /* ---------------- Bootstrap ---------------- */
 
 async function initApp() {
+  let savedTheme = "light";
+  try {
+    savedTheme = localStorage.getItem("jm_lens_theme") === "dark" ? "dark" : "light";
+  } catch (_) {}
+  applyTheme(savedTheme);
+
+  const themeBtn = $("themeToggleBtn");
+  if (themeBtn) {
+    themeBtn.addEventListener("click", () => {
+      const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+      runWithViewTransition(() => applyTheme(next));
+    });
+  }
+
   cropper = new ImageCropper($("cropCanvas"), (size) => {
     $("cropSizeBadge").textContent = `${size.w} × ${size.h} px`;
   });
@@ -1175,6 +1306,15 @@ async function initApp() {
   $("compareModal").addEventListener("click", (e) => {
     if (e.target === $("compareModal")) closeCompareModal();
   });
+  document.querySelectorAll("#compareModeSwitch .compare-mode-btn").forEach((btn) => {
+    btn.addEventListener("click", () => setCompareMode(btn.dataset.compareMode));
+  });
+  if ($("compareCurtainSlider")) {
+    $("compareCurtainSlider").addEventListener("input", (e) => {
+      const stage = $("compareCurtainStage");
+      if (stage) stage.style.setProperty("--curtain", `${e.target.value}%`);
+    });
+  }
 
   // Global clipboard paste (Ctrl+V)
   window.addEventListener("paste", (e) => {
@@ -1199,7 +1339,7 @@ async function initApp() {
     if (e.dataTransfer?.types?.includes("Files")) {
       e.preventDefault();
       dragDepth++;
-      $("dropOverlay").classList.remove("hidden");
+      $("dropOverlay").classList.add("is-open");
     }
   });
   window.addEventListener("dragover", (e) => {
@@ -1207,12 +1347,12 @@ async function initApp() {
   });
   window.addEventListener("dragleave", () => {
     dragDepth = Math.max(0, dragDepth - 1);
-    if (dragDepth === 0) $("dropOverlay").classList.add("hidden");
+    if (dragDepth === 0) $("dropOverlay").classList.remove("is-open");
   });
   window.addEventListener("drop", (e) => {
     e.preventDefault();
     dragDepth = 0;
-    $("dropOverlay").classList.add("hidden");
+    $("dropOverlay").classList.remove("is-open");
     const file = e.dataTransfer?.files?.[0];
     if (file && file.type.startsWith("image/")) {
       switchMainView("search");

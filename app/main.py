@@ -168,7 +168,7 @@ def main(argv: list[str] | None = None) -> int:
             width=1380,
             height=880,
             min_size=(1040, 680),
-            background_color="#090a0f",
+            background_color="#f7f7f5",
             text_select=True,
         )
         if window is not None:

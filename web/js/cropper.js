@@ -231,24 +231,32 @@ class ImageCropper {
 
     const b = this._cropBoxPixels();
 
+    const isDark = document.documentElement.dataset.theme === "dark";
+    const inkColor = isDark ? "#ecece8" : "#141413";
+    const contrastFill = isDark ? "#141412" : "#ffffff";
+
     // Dimmed exterior mask
     ctx.save();
-    ctx.fillStyle = "rgba(6, 8, 14, 0.65)";
+    ctx.fillStyle = isDark ? "rgba(10, 10, 9, 0.62)" : "rgba(20, 20, 19, 0.44)";
     ctx.beginPath();
     ctx.rect(dx, dy, dw, dh);
     ctx.rect(b.x, b.y, b.w, b.h);
     ctx.fill("evenodd");
     ctx.restore();
 
-    // Crop box border + rule-of-thirds guides
+    // Crop box double hairline + rule-of-thirds guides
     ctx.save();
-    ctx.strokeStyle = "#ff5c72";
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.85)";
     ctx.lineWidth = 1.6;
     ctx.strokeRect(b.x, b.y, b.w, b.h);
 
-    ctx.strokeStyle = "rgba(255, 255, 255, 0.2)";
-    ctx.lineWidth = 0.8;
-    ctx.setLineDash([4, 4]);
+    ctx.strokeStyle = inkColor;
+    ctx.lineWidth = 1;
+    ctx.strokeRect(b.x + 1, b.y + 1, Math.max(2, b.w - 2), Math.max(2, b.h - 2));
+
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.25)";
+    ctx.lineWidth = 0.75;
+    ctx.setLineDash([3, 4]);
     for (let i = 1; i <= 2; i++) {
       const gx = b.x + (b.w * i) / 3;
       const gy = b.y + (b.h * i) / 3;
@@ -264,7 +272,25 @@ class ImageCropper {
     }
     ctx.restore();
 
-    // 8 Resize Handles
+    // Crisp L-shaped archival corner marks + 8 Square Drafting Handles
+    const mark = Math.min(12, b.w * 0.22, b.h * 0.22);
+    ctx.save();
+    ctx.strokeStyle = inkColor;
+    ctx.lineWidth = 2.2;
+    const corners = [
+      [b.x, b.y, 1, 1],
+      [b.x + b.w, b.y, -1, 1],
+      [b.x + b.w, b.y + b.h, -1, -1],
+      [b.x, b.y + b.h, 1, -1],
+    ];
+    for (const [cx, cy, sx, sy] of corners) {
+      ctx.beginPath();
+      ctx.moveTo(cx, cy + sy * mark);
+      ctx.lineTo(cx, cy);
+      ctx.lineTo(cx + sx * mark, cy);
+      ctx.stroke();
+    }
+
     const pts = [
       [b.x, b.y],
       [b.x + b.w / 2, b.y],
@@ -275,15 +301,12 @@ class ImageCropper {
       [b.x, b.y + b.h],
       [b.x, b.y + b.h / 2],
     ];
-    ctx.save();
-    ctx.fillStyle = "#ffffff";
-    ctx.strokeStyle = "#ff4d6d";
-    ctx.lineWidth = 1.5;
+    ctx.fillStyle = contrastFill;
+    ctx.strokeStyle = inkColor;
+    ctx.lineWidth = 1.4;
     for (const [hx, hy] of pts) {
-      ctx.beginPath();
-      ctx.arc(hx, hy, 4.2, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
+      ctx.fillRect(hx - 3.5, hy - 3.5, 7, 7);
+      ctx.strokeRect(hx - 3.5, hy - 3.5, 7, 7);
     }
     ctx.restore();
   }
