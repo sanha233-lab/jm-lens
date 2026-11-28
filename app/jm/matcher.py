@@ -101,6 +101,21 @@ def _candidate_title_segments(cand_title_raw: str) -> list[str]:
     return segments
 
 
+def _format_jm_and_query(query: str) -> str:
+    """Convert 2-3 token CJK/mixed queries into JMComic '+tok1 +tok2' AND syntax."""
+    norm = normalize_unicode(query).strip()
+    if not norm or "+" in norm:
+        return norm
+    toks = [t for t in norm.split(" ") if t]
+    if not (2 <= len(toks) <= 3):
+        return norm
+    if any(len(t) < 2 for t in toks):
+        return norm
+    if not any(CJK_RE.search(t) or JAPANESE_KANA_RE.search(t) for t in toks):
+        return norm
+    return " ".join(f"+{t}" for t in toks)
+
+
 def score_candidate(
     raw: dict[str, Any],
     clues: list[ExtractedClue],
@@ -130,6 +145,7 @@ def score_candidate(
     best_title_sim = 0.0
     best_weighted_title = 0.0
     best_title_source = ""
+    best_title_engines = 0
     exact_title_hit = False
     ocr_entity_hit = False
     ocr_matched_norms: set[str] = set()
@@ -197,6 +213,7 @@ def score_candidate(
             if weighted > best_weighted_title:
                 best_weighted_title = weighted
                 best_title_source = clue.source_engine
+                best_title_engines = max(len(clue.source_engines or []), 1 if clue.source_engine else 0)
 
     # Count pairwise-disjoint OCR tokens (shortest-first so subset+superset never double-counts)
     independent_ocr: list[str] = []
@@ -329,6 +346,11 @@ def score_candidate(
     char_mat_bonus = min(10.0, (7.0 if char_hit else 0.0) + (4.5 if material_hit else 0.0))
     score += char_mat_bonus
 
+    consensus_title_bonus = 0.0
+    if best_title_sim >= 70.0 and best_title_engines >= 2:
+        consensus_title_bonus = 7.0 if best_title_engines >= 3 else 4.5
+        score += consensus_title_bonus
+
     max_visual_sim = max((h.similarity or 0.0 for h in hits if h.engine != "ocr"), default=0.0)
     if best_title_source != "ocr" and best_title_sim >= 55.0:
         if max_visual_sim >= 85:
@@ -350,6 +372,8 @@ def score_candidate(
         reasons.append("直连车牌命中")
     if len(independent_ocr) >= 2:
         reasons.append("多组画面文字交叉印证")
+    if consensus_title_bonus > 0:
+        reasons.append("多引擎交叉印证")
     if best_title_sim >= 82 or exact_title_hit:
         reasons.append("核心书名高度匹配")
     elif ocr_entity_hit:
@@ -398,8 +422,8 @@ async def match_clues_to_jm(
             if m:
                 direct_ids.add(m.group(1))
 
-    async def _run_query_text(query_text: str) -> list[dict[str, Any]]:
-        cache_key = normalize_unicode(query_text).casefold()
+    async def _search_raw(raw_q: str) -> list[dict[str, Any]]:
+        cache_key = normalize_unicode(raw_q).casefold()
         if search_cache is not None and cache_key in search_cache:
             return list(search_cache[cache_key])
         async with sem:
@@ -408,7 +432,7 @@ async def match_clues_to_jm(
             for attempt in range(2):
                 try:
                     rows = await asyncio.wait_for(
-                        jm_client.search(query_text, cfg, page=1),
+                        jm_client.search(raw_q, cfg, page=1),
                         timeout=max(12, cfg.request_timeout),
                     )
                     if search_cache is not None:
@@ -418,6 +442,26 @@ async def match_clues_to_jm(
                     if attempt == 0:
                         await asyncio.sleep(0.25)
             return []
+
+    async def _run_query_text(query_text: str) -> list[dict[str, Any]]:
+        norm_q = normalize_unicode(query_text).strip()
+        and_q = _format_jm_and_query(norm_q)
+        if and_q != norm_q:
+            rows = await _search_raw(and_q)
+            if rows:
+                return rows
+            toks = [t for t in norm_q.split(" ") if t]
+            cjk_toks = [t for t in toks if len(t) >= 2 and (CJK_RE.search(t) or JAPANESE_KANA_RE.search(t))]
+            if cjk_toks and len(cjk_toks) < len(toks):
+                cjk_fb = " ".join(f"+{t}" for t in cjk_toks) if len(cjk_toks) >= 2 else cjk_toks[0]
+                cjk_rows = await _search_raw(cjk_fb)
+                if cjk_rows:
+                    return cjk_rows
+            if len(toks) == 2 and len(toks[1]) >= 2 and (CJK_RE.search(toks[1]) or JAPANESE_KANA_RE.search(toks[1])):
+                tail_rows = await _search_raw(toks[1])
+                if tail_rows:
+                    return tail_rows
+        return await _search_raw(norm_q)
 
     async def _run_query(clue: ExtractedClue) -> tuple[ExtractedClue, list[dict[str, Any]]]:
         rows = await _run_query_text(clue.query)
@@ -469,7 +513,7 @@ async def match_clues_to_jm(
             scoring_map[k] = c
     scoring_clues = list(scoring_map.values())
 
-    # Query Relaxation: if long title queries yielded <2 albums, retry with shorter core phrases
+    # Query Relaxation: if long title queries yielded <2 albums, retry with longest CJK/kana core segment
     if len(by_id) < 2 and scoring_clues:
         searched_cf = {normalize_unicode(q.query).casefold() for q in auto_queries}
         relax_queries: list[str] = []
@@ -480,14 +524,19 @@ async def match_clues_to_jm(
             raw_q = normalize_unicode(c.query).strip()
             if len(raw_q) < 9:
                 continue
-            parts = [p.strip(" -–—~·•:：") for p in re.split(r"[\s:：\-–—~～]+", raw_q) if p.strip()]
-            candidate_short = ""
-            for p in parts:
-                if 4 <= len(p) < len(raw_q):
-                    candidate_short = p
-                    break
+            _, _, stripped_q = strip_doujin_brackets(raw_q)
+            stripped_q = re.sub(r"^(?:[A-Za-z0-9_.:・\-&]{2,24}|[\u3040-\u30ff\u4e00-\u9fff]{2,12})\s*\([^()]{2,24}\)\s+", "", stripped_q or raw_q)
+            stripped_q = re.sub(r"(?:\s*\([^()]{1,40}\))+\s*$", "", stripped_q).strip(" -–—~")
+            parts = [
+                p.strip(" -–—~·•:：()[]【】")
+                for p in re.split(r"[\s:：\-–—~～]+", stripped_q)
+                if p.strip()
+            ]
+            valid_parts = [p for p in parts if 4 <= len(p) < len(raw_q)]
+            valid_parts.sort(key=lambda p: (0 if (CJK_RE.search(p) or JAPANESE_KANA_RE.search(p)) else 1, -len(p)))
+            candidate_short = valid_parts[0] if valid_parts else ""
             if not candidate_short:
-                cjk_only = "".join(re.findall(r"[\u4e00-\u9fff\u3040-\u30ff]+", raw_q))
+                cjk_only = "".join(re.findall(r"[\u4e00-\u9fff\u3040-\u30ff]+", stripped_q))
                 if len(cjk_only) >= 6:
                     candidate_short = cjk_only[:7]
             if candidate_short:

@@ -342,6 +342,88 @@ def test_character_material_series_cn_and_dlsite_rj_extraction():
     assert "ホシノ" in all_txt
 
 
+def test_truncated_brackets_unbracketed_doujin_and_colon_title_preserved():
+    hits = [
+        UpstreamHit(
+            engine="google_lens",
+            title="冊語草堂] (C96) [ぽぽちち(八尋ぽち)] とろかし上手の高木さん+ ...",
+            similarity=88.0,
+        ),
+        UpstreamHit(
+            engine="google_lens",
+            title="槍間くるみの遊戯-湯けむり旅情編(3) (Souma Kurumi no Yuugi ...",
+            similarity=88.0,
+        ),
+        UpstreamHit(
+            engine="google_lens",
+            title="秘密温泉:混汤旅馆第1話在线阅读_高清无删减-绅士韩漫",
+            similarity=88.0,
+        ),
+        UpstreamHit(
+            engine="yandex",
+            title="HIGH:LAND (高 嶋 し ょ あ) 曖 昧 ア イ デ ン テ ィ テ ィ (ブ ル-ア-カ イ ブ) 中 国 翻 訳 D",
+            url="https://telegra.ph/example",
+        ),
+    ]
+    _, all_c = extract_clues_from_hits(hits, max_auto_queries=12)
+    by_q = {c.query: c for c in all_c}
+
+    assert "とろかし上手の高木さん" in by_q
+    assert "八尋ぽち" in by_q and by_q["八尋ぽち"].kind == "author"
+    assert "槍間くるみの遊戯-湯けむり旅情編" in by_q
+    assert "秘密温泉:混汤旅馆" in by_q
+    assert "曖昧アイデンティティ" in by_q
+    assert "高嶋しょあ" in by_q and by_q["高嶋しょあ"].kind == "author"
+    assert "HIGH:LAND" in by_q and by_q["HIGH:LAND"].kind == "circle"
+
+
+def test_ehentai_rank_decay_and_web_noise_blocking():
+    hits = [
+        UpstreamHit(engine="google_lens", title="File:Noto Emoji v2.034 1f631.svg - Wikimedia Commons", similarity=88.0),
+        UpstreamHit(engine="google_lens", title="5,100+ Scream Emoji Illustrations", similarity=88.0),
+        UpstreamHit(engine="bing", title="Chinese To English Translation Of '不要看啊' And '但其实'", similarity=88.0),
+        UpstreamHit(engine="bing", title="Black and White Anime Pfp Female - Pinterest", similarity=74.0),
+        UpstreamHit(engine="yandex", title="Some Series - Bölüm 157 - Site", url="https://s1.example/1"),
+        UpstreamHit(engine="ehentai", title="[作者A] 真实第一名作品", author="作者A", similarity=92.0),
+        UpstreamHit(engine="ehentai", title="[作者B] 模糊第二名作品", author="作者B", similarity=92.0),
+        UpstreamHit(engine="ehentai", title="[作者C] 模糊第三名作品", author="作者C", similarity=92.0),
+    ]
+    _, all_c = extract_clues_from_hits(hits, max_auto_queries=10)
+    by_q = {c.query: c for c in all_c}
+
+    for bad in (
+        "Noto Emoji v2.034 1f631.svg",
+        "5,100",
+        "Bölüm 157",
+        "Black and White Anime Pfp Female",
+    ):
+        assert bad not in by_q
+    assert all("Translation" not in q for q in by_q)
+    assert by_q["真实第一名作品"].weight > by_q["模糊第二名作品"].weight > by_q["模糊第三名作品"].weight
+
+
+def test_yandex_bilingual_romaji_cjk_split_and_google_lens_jp_author():
+    hits = [
+        UpstreamHit(
+            engine="yandex",
+            title="C107) Kyockchokyock (Kyockcho) Majutsu Kyouiku 魔 术 教 育 (Fate/stay",
+            url="https://site1.example/1",
+        ),
+        UpstreamHit(
+            engine="google_lens",
+            title="這個畫風熟悉的味道！ #604097 作者：きょくちょ ...",
+            similarity=88.0,
+        ),
+    ]
+    _, all_c = extract_clues_from_hits(hits, max_auto_queries=8)
+    by_q = {c.query: c for c in all_c}
+    assert "魔术教育" in by_q
+    assert "魔術教育" in by_q
+    assert "きょくちょ" in by_q and by_q["きょくちょ"].kind == "author"
+
+
+
+
 
 
 

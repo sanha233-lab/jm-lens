@@ -651,6 +651,9 @@ async def verify_candidates_pages(
         targets = candidates[: min(3, len(candidates))]
 
     budget = max(15, int(cfg.page_verify_budget_sec))
+    if max((c.score for c in targets), default=0.0) < 50.0:
+        targets = targets[: min(2, len(targets))]
+        budget = min(budget, 18)
     deadline = time.monotonic() + float(budget)
     scanned_map: dict[str, set[int]] = {}
     pages_cache: dict[str, list[tuple[str, str, Any]]] = {}

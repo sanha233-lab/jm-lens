@@ -4,7 +4,13 @@ import asyncio
 
 from app.config import AppConfig
 from app.engines.models import ExtractedClue, JmCandidate, UpstreamHit
-from app.jm.matcher import group_candidate_versions, match_clues_to_jm, normalize_work_group_key, score_candidate
+from app.jm.matcher import (
+    _format_jm_and_query,
+    group_candidate_versions,
+    match_clues_to_jm,
+    normalize_work_group_key,
+    score_candidate,
+)
 
 
 def test_score_candidate_prefers_title_and_author_match():
@@ -492,6 +498,86 @@ def test_wave1_high_confidence_helper():
     assert _is_wave1_high_confidence([direct]) is True
     assert _is_wave1_high_confidence([weak_fb]) is False
     assert _is_wave1_high_confidence([mid]) is False
+
+
+def test_jm_and_query_formatting_fallback_and_core_relaxation():
+    assert _format_jm_and_query("原神 甘雨") == "+原神 +甘雨"
+    assert _format_jm_and_query("八尋ぽち 高木さん") == "+八尋ぽち +高木さん"
+    assert _format_jm_and_query("Pure English Title") == "Pure English Title"
+    assert _format_jm_and_query("+原神 +甘雨") == "+原神 +甘雨"
+
+    seen_queries: list[str] = []
+
+    class AndFallbackJmClient:
+        async def search(self, query: str, cfg: AppConfig, page: int = 1):
+            seen_queries.append(query)
+            if query == "+高嶋しょあ +曖昧":
+                return []
+            if query == "曖昧":
+                return [{"album_id": "900001", "title": "[高嶋しょあ] 曖昧アイデンティティ", "author": "高嶋しょあ", "tags": []}]
+            if query == "曖昧アイデンティティ":
+                return [{"album_id": "900002", "title": "[HIGH:LAND (高嶋しょあ)] 曖昧アイデンティティ", "author": "高嶋しょあ", "tags": []}]
+            return []
+
+        async def get_album_detail(self, album_id: str, cfg: AppConfig):
+            return None
+
+    # 1) AND query returning 0 falls back to discriminative tail token
+    cands_and = asyncio.run(
+        match_clues_to_jm(
+            auto_queries=[ExtractedClue(query="高嶋しょあ 曖昧", kind="author_title", weight=1.2, source_engine="ehentai")],
+            all_clues=[],
+            hits=[],
+            jm_client=AndFallbackJmClient(),  # type: ignore[arg-type]
+            cfg=AppConfig(),
+            expand_authors=False,
+        )
+    )
+    assert "+高嶋しょあ +曖昧" in seen_queries
+    assert "曖昧" in seen_queries
+    assert cands_and and cands_and[0].album_id == "900001"
+
+    # 2) Long unbracketed doujin query relaxes to longest CJK/kana core segment rather than circle name
+    seen_queries.clear()
+    long_c = ExtractedClue(
+        query="HIGH.LAND (高嶋しょあ) 曖昧アイデンティティ (ブルーアーカイブ)",
+        kind="title",
+        weight=1.4,
+        source_engine="yandex",
+    )
+    cands_rel = asyncio.run(
+        match_clues_to_jm(
+            auto_queries=[long_c],
+            all_clues=[long_c],
+            hits=[],
+            jm_client=AndFallbackJmClient(),  # type: ignore[arg-type]
+            cfg=AppConfig(),
+            expand_authors=False,
+        )
+    )
+    assert "曖昧アイデンティティ" in seen_queries
+    assert "HIGH.LAND" not in seen_queries
+    assert cands_rel and cands_rel[0].album_id == "900002"
+
+
+def test_cross_engine_title_consensus_bonus_in_scoring():
+    cand = {"album_id": "888001", "title": "[作者X] 秘密温泉:混汤旅馆", "author": "作者X", "tags": []}
+    c_single = [ExtractedClue(query="秘密温泉:混汤旅馆", kind="title", weight=1.2, source_engine="yandex", source_engines=["yandex"])]
+    c_multi = [
+        ExtractedClue(
+            query="秘密温泉:混汤旅馆",
+            kind="title",
+            weight=1.2,
+            source_engine="yandex",
+            source_engines=["ehentai", "google_lens", "yandex"],
+        )
+    ]
+    s1, r1 = score_candidate(cand, c_single, [], ["秘密温泉:混汤旅馆"])
+    s3, r3 = score_candidate(cand, c_multi, [], ["秘密温泉:混汤旅馆"])
+    assert "多引擎交叉印证" not in r1
+    assert "多引擎交叉印证" in r3
+    assert s3 > s1
+
 
 
 

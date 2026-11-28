@@ -26,17 +26,27 @@ NOISE_TAG_PATTERNS: tuple[re.Pattern[str], ...] = (
 )
 
 YANDEX_CJK_SEO_SUFFIX_RE = re.compile(
-    r"(?:中国[翻翻譯][訳譯]?|中國[翻翻譯][訳譯]?|日[语語]版(?:同.*)?|中文版.*|"
-    r"在[线線][阅閱]?[读讀]?.*|免[费費]漫[画畫]?.*|同人[志誌]?.*|全彩漫[画畫]?.*|"
-    r"全[集彩].*|[无無]修.*|[個个]人[汉漢]化.*|[汉漢]化[版組组]?|漫蛙.*|腐宅.*|漫[画畫]分[类類].*|"
+    r"(?:中国[翻翻譯][訳譯]?(?:\s*(?:DL\s*版|[无無]修.*|[A-Z]))?|中國[翻翻譯][訳譯]?(?:\s*(?:DL\s*版|[无無]修.*|[A-Z]))?|"
+    r"日[语語]版(?:同.*)?|中文版.*|"
+    r"在[线線][阅閱]?[读讀]?.*|免[费費]漫[画畫]?.*|無?料エロ.*|同人[志誌]?.*|全彩漫[画畫]?.*|"
+    r"全[集彩].*|[无無]修.*|[\u4e00-\u9fff]{1,4}[個个]人[汉漢]化.*|[個个]人[汉漢]化.*|[汉漢]化[版組组]?|"
+    r"漫蛙.*|腐宅.*|紳士漫.*|绅士漫.*|DL\s*版.*|漫[画畫]分[类類].*|"
     r"第\s*\d+(?:\s*[-~～/／]\s*\d+)?\s*[話话頁页回巻卷].*|"
-    r"最新最狂.*|最火的.*|更新[状狀][态態].*|[连連][载載]中.*)$"
+    r"(?<=[\u4e00-\u9fff\u3040-\u30ff]{4})漫[画畫]|(?<=\s)[A-Z]|"
+    r"最新最狂.*|最火的.*|更新[状狀][态態].*|[连連][载載]中.*)$",
+    re.I,
 )
 WEB_PUBLISHER_NOISE_RE = re.compile(
     r"(?:電撃文庫|電撃の新文芸|ヤンジャン|ヤングジャンプ|ツイコミ|サンデーうぇぶり|カドコミ|"
     r"オーバーラップ|つばさ文庫|芳文社|週刊漫画times|京都芸術大学|マンガコース|女性マンガレーベル|"
     r"楽天ブックス|楽天kobo|メロンブックス|melonbooks|公式サイト|公式アカウント|株式会社|電子書籍|"
     r"新浪财经|ptt網頁版|entergram|kadokawa|takecomic|aonohako-anime|chiramune|fate-go|hololive|"
+    r"wikimedia\s+commons|wiktionary|noto\s+emoji|emoji\s+illustrations|stock\s+footage|"
+    r"pikbest|shutterstock|istockphoto|pinterest|deviantart|pfps?\.gg|wallpapers?\.com|"
+    r"(?:chinese|japanese|korean)\s+to\s+english\s+translation|translate\s+from\s+.*\s+to\s+|"
+    r"with\s+deepl|google\s+translat|reverso|(?:bl|romance\s+manga)\s+scene\s+translation|"
+    r"anime\s+girl(?:s|ies)?\s+pfp|black\s+and\s+white\s+anime\s+pfp|"
+    r"boomplay|music\.yandex|osu\.ppy\.sh|8d\s+audio|слушать\s+онлайн|"
     r"character\s+(?:identification|recognition|identifier)|identify\s+any\s+anime|"
     r"manga\s+(?:panel\s+)?translat(?:or|ion)|translate\s+manga|"
     r"(?:japanese\s+manga|anime\s+character)\s+(?:character\s+dialogue|dialogue|art\s+style|scene)|"
@@ -145,6 +155,22 @@ GENERIC_BLACKLIST_PHRASES = {
     "翻譯任務",
     "任务也大多",
     "任务也太多",
+    "youtube",
+    "pikbest",
+    "google",
+    "google images",
+    "visual search",
+    "ヘンタイ",
+    "紳士漫",
+    "绅士漫",
+    "紳士漫畫",
+    "绅士漫画",
+    "漫画网",
+    "漫畫網",
+    "ダウンロード",
+    "download",
+    "comments osu",
+    "無料エロ",
 }
 ASCII_STOPWORD_EDGE_RE = re.compile(
     r"^(?:and|at|for|in|of|the|to|with|on|by|from|or)\b|\b(?:and|at|for|in|of|the|to|with|on|by|from|or)$",
@@ -173,6 +199,20 @@ DLSITE_RJ_RE = re.compile(r"\b(RJ\d{6,8})\b", re.I)
 LEADING_LEADING_BRACKET_RE = re.compile(r"^\s*(?:\([^()]*\)\s*)*\[([^\[\]]+)\]\s*")
 TRAILING_BRACKET_RE = re.compile(r"\s*[\[\(【]([^\[\]\(\)【】]*)[\]\)】]\s*$")
 ANY_BRACKET_RE = re.compile(r"\[[^\]]*\]|【[^】]*】|\([^)]*\)")
+NUMERIC_PUNCT_ONLY_RE = re.compile(r"[\d,.\s%#+\-/]+")
+CHAPTER_NOISE_ONLY_RE = re.compile(
+    r"(?:chapter|ch\.?|ep\.?|episode|part|vol\.?|bölüm|bolum|cap[ií]tulo|chapitre|глава|часть)\s*[\d.\-]+",
+    re.I,
+)
+UNBRACKETED_DOUJIN_HEAD_RE = re.compile(
+    r"^([A-Za-z0-9_.:・\-&]{2,24}|[\u3040-\u30ff\u4e00-\u9fff]{2,12})\s*\(([^()]{2,24})\)\s+(.{3,})$"
+)
+WEB_TITLE_SPLIT_RE = re.compile(
+    r"\s*(?:\||｜|/|—|\+|＋)\s*|(?<=\))\s*[-–]\s*|\s+[-–]\s+|"
+    r"(?<![A-Za-z0-9\u3040-\u30ff\u4e00-\u9fff])[:：]\s*|"
+    r"\s*[:：](?![A-Za-z0-9\u3040-\u30ff\u4e00-\u9fff])|"
+    r"[:：]\s+|\s+[:：]|(?<=[A-Za-z0-9])[:：](?=[\u3040-\u30ff\u4e00-\u9fff])"
+)
 
 # Map Japanese shinjitai (not handled by zhconv) to Traditional Chinese before SC/TC conversion
 JP_SHINJITAI_TO_TRAD = str.maketrans(
@@ -391,8 +431,58 @@ def _has_unbalanced_brackets(text: str) -> bool:
     )
 
 
+def _repair_truncated_brackets(text: str) -> str:
+    """Repair search-snippet titles truncated at left or right bracket boundaries."""
+    out = re.sub(r"(?:\.\.\.|…)+$", "", normalize_unicode(text)).strip()
+    if not out:
+        return ""
+
+    # Strip left-edge orphan ')' (e.g. 'C96) [Circle (Author)] Title')
+    fc_paren = out.find(")")
+    fo_paren = out.find("(")
+    if fc_paren != -1 and (fo_paren == -1 or fc_paren < fo_paren) and fc_paren < 28:
+        out = out[fc_paren + 1 :].strip()
+
+    # Strip or restore left-edge orphan ']' / '】' (e.g. 'ScanGroup] ...' or 'HIGH:LAND (Author)] Title')
+    for open_ch, close_ch in (("[", "]"), ("【", "】")):
+        fc = out.find(close_ch)
+        fo = out.find(open_ch)
+        if fc != -1 and (fo == -1 or fc < fo):
+            prefix = out[:fc].strip()
+            rest = out[fc + 1 :].strip()
+            if (
+                close_ch == "]"
+                and re.match(r"^[^()\[\]]+\([^()]+\)$", prefix)
+                and not _is_noise_bracket(prefix)
+            ):
+                out = f"[{prefix}] {rest}".strip()
+            else:
+                out = rest
+
+    # Strip right-edge unclosed '(', '[', '【' truncated by search snippets
+    while _has_unbalanced_brackets(out):
+        cut_idx = -1
+        for o_ch, c_ch in (("(", ")"), ("[", "]"), ("【", "】")):
+            if out.count(o_ch) > out.count(c_ch):
+                pos = out.rfind(o_ch)
+                if pos > cut_idx:
+                    cut_idx = pos
+        if cut_idx >= 0:
+            out = out[:cut_idx].strip(" -–—~·•")
+        else:
+            break
+
+    return out
+
+
 def _is_broken_fragment(text: str) -> bool:
     if not text or len(text) < 2 or text.isdigit():
+        return True
+    if NUMERIC_PUNCT_ONLY_RE.fullmatch(text):
+        return True
+    if CHAPTER_NOISE_ONLY_RE.fullmatch(text.strip()):
+        return True
+    if text.count('"') % 2 != 0:
         return True
     if THAI_RE.search(text):
         return True
@@ -492,7 +582,7 @@ def clean_yandex_typed_segments(raw_title: str) -> list[tuple[str, str]]:
     Normalize Yandex SEO titles with spaced CJK/Japanese characters and return
     [(segment, inferred_kind)] where inferred_kind is 'author', 'circle', or 'title'.
     """
-    text = normalize_unicode((raw_title or "").replace("\xa0", " "))
+    text = _repair_truncated_brackets((raw_title or "").replace("\xa0", " "))
     if not text:
         return []
 
@@ -532,6 +622,32 @@ def clean_yandex_typed_segments(raw_title: str) -> list[tuple[str, str]]:
         if _is_broken_fragment(c):
             continue
 
+        # Handle unbracketed 'Circle (Author) Title (Parody)' headers common in Yandex snippets
+        m_unbr = UNBRACKETED_DOUJIN_HEAD_RE.match(c)
+        if m_unbr:
+            g_circle, g_author, g_rest = m_unbr.group(1).strip(), m_unbr.group(2).strip(), m_unbr.group(3).strip()
+            if (
+                not _is_noise_bracket(g_circle)
+                and not _is_noise_bracket(g_author)
+                and not re.fullmatch(r"[\d\s.\-]+", g_author)
+                and not re.match(r"^C\d{2,3}$", g_author, re.I)
+            ):
+                _push(g_circle, "circle")
+                _push(g_author, "author")
+                clean_rest = re.sub(r"(?:\s*\([^()]{1,40}\))+\s*$", "", g_rest).strip(" -–—~")
+                title_part = clean_rest or g_rest
+                m_bi = re.match(
+                    r"^([A-Za-z0-9'._-]+(?:\s+[A-Za-z0-9'._-]+){0,5})\s+([\u3040-\u30ff\u4e00-\u9fff].{2,})$",
+                    title_part,
+                )
+                if m_bi and not _is_noise_bracket(m_bi.group(2)):
+                    _push(m_bi.group(2), "title")
+                    if len(m_bi.group(1)) >= 5:
+                        _push(m_bi.group(1), "title")
+                else:
+                    _push(title_part, "title")
+                continue
+
         sub_tokens = [tok.strip() for tok in c.split(" ") if len(tok.strip()) >= 2]
         if len(sub_tokens) >= 2 and all((CJK_RE.search(t) or JAPANESE_KANA_RE.search(t)) for t in sub_tokens):
             for tok in sub_tokens:
@@ -542,14 +658,25 @@ def clean_yandex_typed_segments(raw_title: str) -> list[tuple[str, str]]:
         else:
             m_symm_x = YANDEX_KANA_SYMM_X_RE.match(c)
             m_kana_split = YANDEX_KANA_AUTHOR_TITLE_RE.match(c)
+            m_bi_c = re.match(
+                r"^([A-Za-z0-9'._-]+(?:\s+[A-Za-z0-9'._-]+){0,5})\s+([\u3040-\u30ff\u4e00-\u9fff].{2,})$",
+                c,
+            )
             if m_symm_x and m_symm_x.group(2) == m_symm_x.group(3):
                 _push(m_symm_x.group(1), "author")
                 _push(f"{m_symm_x.group(2)}×{m_symm_x.group(3)}", "title")
             elif m_kana_split:
                 _push(m_kana_split.group(1), "author")
                 _push(m_kana_split.group(2), "title")
+            elif m_bi_c and not _is_noise_bracket(m_bi_c.group(2)):
+                _push(m_bi_c.group(2), "title")
+                if len(m_bi_c.group(1)) >= 5:
+                    _push(m_bi_c.group(1), "title")
             else:
                 _push(c, "title")
+                no_ep = re.sub(r"(?:\(\d{1,2}\)|\s+\d{1,2})$", "", c).strip(" -–—~")
+                if no_ep and no_ep != c and len(no_ep) >= 4:
+                    _push(no_ep, "title")
 
     return typed
 
@@ -741,11 +868,20 @@ def extract_clues_from_hits(hits: Iterable[UpstreamHit], max_auto_queries: int =
             seg_w = decay * consensus_mult * (1.0 if idx == 0 else 0.96)
             if CJK_RE.search(seg) or JAPANESE_KANA_RE.search(seg):
                 seg_w *= 1.1
+            elif kind in ("author", "circle") and seg.isascii():
+                seg_w *= 0.82
 
             label = "Yandex 画师线索" if kind == "author" else ("Yandex 社团线索" if kind == "circle" else ("Yandex 共识线索" if dom_count >= 2 else "Yandex 标题"))
             if kind == "title" and (len(seg) < 3 or (seg.isascii() and " " not in seg and len(seg) < 5)):
                 continue
             _add_clue(seg, kind, seg_w, "yandex", label)
+
+            if kind == "title" and "-" in seg:
+                sub_y = re.split(r"\s*[-—～]\s*", seg)
+                if len(sub_y) > 1 and len(sub_y[0].strip()) >= 4 and len(sub_y[1].strip()) >= 3:
+                    main_seg = sub_y[0].strip()
+                    if not _is_broken_fragment(main_seg):
+                        _add_clue(main_seg, "title", seg_w * 0.94, "yandex", "Yandex 主标题")
 
             if kind == "title" and CJK_RE.search(seg):
                 tw = to_traditional(seg)
@@ -779,6 +915,7 @@ def extract_clues_from_hits(hits: Iterable[UpstreamHit], max_auto_queries: int =
 
     # Process SauceNAO / E-Hentai / ASCII2D / IQDB / Google Lens / Bing / Baidu / VLM hits
     web_rank_map: dict[str, int] = {"google_lens": 0, "bing": 0, "baidu": 0}
+    eh_direct_rank = 0
     for hit in hits_list:
         if hit.engine in ("yandex", "ocr"):
             continue
@@ -786,16 +923,20 @@ def extract_clues_from_hits(hits: Iterable[UpstreamHit], max_auto_queries: int =
         if base_w <= 0.0:
             continue
 
-        if hit.engine in web_rank_map:
+        if hit.engine == "ehentai" and not (hit.source_site or "").startswith("跨站"):
+            eh_mult = (1.0, 0.86, 0.74, 0.64, 0.55)[eh_direct_rank] if eh_direct_rank < 5 else 0.48
+            eh_direct_rank += 1
+            base_w *= eh_mult
+
+        is_web_eng = hit.engine in web_rank_map
+        if is_web_eng:
             wr = web_rank_map[hit.engine]
-            web_rank_map[hit.engine] = wr + 1
+            max_wr = 6 if hit.engine == "google_lens" else 5
             raw_for_noise = f"{hit.title} {hit.url} {hit.source_site}"
-            if WEB_PUBLISHER_NOISE_RE.search(raw_for_noise):
+            if WEB_PUBLISHER_NOISE_RE.search(raw_for_noise) or wr >= max_wr:
                 continue
-            if wr >= 5:
-                continue
-            rank_mult = (1.0, 0.90, 0.80, 0.62, 0.56)[wr]
-            base_w *= rank_mult
+            mult_table = (1.0, 0.96, 0.92, 0.84, 0.76, 0.70) if hit.engine == "google_lens" else (1.0, 0.90, 0.80, 0.62, 0.56)
+            base_w *= mult_table[wr]
 
         raw_candidates: list[str] = []
         if hit.title_jp:
@@ -818,15 +959,29 @@ def extract_clues_from_hits(hits: Iterable[UpstreamHit], max_auto_queries: int =
         _collect_creator(parsed_circles, hit.circle)
 
         clean_titles: list[str] = []
-        if hit.engine in ("google_lens", "bing", "baidu"):
+        lat_author_found = False
+        if is_web_eng:
             for raw_title in raw_candidates:
-                clean = normalize_unicode(raw_title)
-                clean = re.sub(r"^[^【\[]*[】\]]\s*", "", clean)
-                clean = re.sub(r"(?:\.\.\.|…)+$", "", clean).strip()
+                repaired = _repair_truncated_brackets(raw_title)
+                if not repaired:
+                    continue
                 # Extract Latin creator handle only before explicit creator markers (avoid Free/Read/NEWS)
-                for lat in re.findall(r"\b([A-Za-z][A-Za-z0-9_-]{2,20})\s*(?:大佬|先生|老师|老師|画师|畫師|作品)", clean):
+                for lat in re.findall(r"\b([A-Za-z][A-Za-z0-9_-]{2,20})\s*(?:大佬|先生|老师|老師|画师|畫師|作品)", repaired):
                     _add_clue(lat, "author", base_w * 0.98, hit.engine, f"{hit.engine} 画师线索")
-                for seg in re.split(r"\s*(?:\||｜|：|:|/|—|\+|＋)\s*", clean):
+                    lat_author_found = True
+                for jp_a in re.findall(r"(?:作者|画师|畫師)\s*[:：]\s*([^\s|,，/｜\[\]()【】#]{2,20})", repaired):
+                    if not _is_broken_fragment(jp_a) and not _is_noise_bracket(jp_a):
+                        _collect_creator(parsed_authors, jp_a)
+
+                work_str = repaired
+                if re.match(r"^\s*(?:\([^)]*\)\s*)?[\[\(【]", work_str):
+                    c_b, a_b, clean_b = strip_doujin_brackets(work_str)
+                    _collect_creator(parsed_circles, c_b)
+                    _collect_creator(parsed_authors, a_b)
+                    if clean_b:
+                        work_str = clean_b
+
+                for seg in WEB_TITLE_SPLIT_RE.split(work_str):
                     seg = re.sub(
                         r"^(?:[a-z0-9-]+\.[a-z]{2,8}|X|Bilibili|pixiv|HentaiPaw|HentaiEra|HentaiFox|"
                         r"IMHentai|HentaiRead|Hentai2Read|Tsumino|Pururin|SimplyHentai|ERO-CLUSTER|"
@@ -837,15 +992,29 @@ def extract_clues_from_hits(hits: Iterable[UpstreamHit], max_auto_queries: int =
                     ).strip()
                     seg = re.sub(r"^[A-Za-z0-9_.-]{3,24}\s+(?=[\u3040-\u30ff\u4e00-\u9fff])", "", seg).strip()
                     seg = re.sub(r"\b[A-Za-z][A-Za-z0-9_-]{2,20}\s*(?:大佬|先生|老师|老師|画师|畫師|作品).*$", "", seg).strip()
-                    seg = YANDEX_CJK_SEO_SUFFIX_RE.sub("", seg).strip(" -–—.,!?~·•【】[]()")
-                    if (
-                        seg
-                        and len(seg) >= 3
-                        and not (seg.isascii() and " " not in seg and len(seg) < 5)
-                        and not _is_broken_fragment(seg)
-                        and seg not in clean_titles
-                    ):
-                        clean_titles.append(seg)
+                    seg = YANDEX_CJK_SEO_SUFFIX_RE.sub("", seg).strip(" -–—.,!?~·•\"'「」『』")
+                    if re.match(r"^\s*(?:\([^)]*\)\s*)?[\[\(【]", seg):
+                        c_s, a_s, clean_s = strip_doujin_brackets(seg)
+                        _collect_creator(parsed_circles, c_s)
+                        _collect_creator(parsed_authors, a_s)
+                        if clean_s:
+                            seg = clean_s.strip(" -–—.,!?~·•\"'「」『』")
+
+                    core_no_paren = re.sub(r"(?:\s*\([^()]{1,40}\))+\s*$", "", seg).strip(" -–—~")
+                    candidates_seg = [core_no_paren] if (core_no_paren and core_no_paren != seg and len(core_no_paren) >= 3) else [seg]
+                    for item_seg in candidates_seg:
+                        if (
+                            item_seg
+                            and len(item_seg) >= 3
+                            and not (item_seg.isascii() and " " not in item_seg and len(item_seg) < 5)
+                            and item_seg.lower() not in GENERIC_BLACKLIST_PHRASES
+                            and not _is_broken_fragment(item_seg)
+                            and item_seg not in clean_titles
+                        ):
+                            clean_titles.append(item_seg)
+
+            if clean_titles or parsed_authors or parsed_circles or lat_author_found:
+                web_rank_map[hit.engine] += 1
         else:
             for raw_title in raw_candidates:
                 if hit.engine == "iqdb" and "匹配" in raw_title:
