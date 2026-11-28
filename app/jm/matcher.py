@@ -253,12 +253,81 @@ def score_candidate(
     elif len(independent_ocr) == 2:
         score += 16.0
 
-    distinct_q_norms = {_norm_for_match(q) for q in matched_queries if _norm_for_match(q)}
-    unique_q_count = len(distinct_q_norms)
+    # Anti-inflation: deduplicate matched queries by normalized text, then collapse substrings within same (engine, dimension)
+    clue_lookup: dict[str, tuple[str, str]] = {}
+    for clue in clues:
+        qn = _norm_for_match(clue.query)
+        if not qn:
+            continue
+        kg = "author" if clue.kind in ("author", "circle") else ("ocr" if clue.source_engine == "ocr" else "title")
+        eng = clue.source_engine or "unknown"
+        if qn not in clue_lookup:
+            clue_lookup[qn] = (eng, kg)
+
+    buckets: dict[tuple[str, str], list[str]] = {}
+    seen_norm_q: set[str] = set()
+    for raw_q in matched_queries:
+        qn = _norm_for_match(raw_q)
+        if not qn or _is_placeholder_author(qn) or qn in seen_norm_q:
+            continue
+        seen_norm_q.add(qn)
+        bucket_key = clue_lookup.get(qn, ("unknown", "title"))
+        buckets.setdefault(bucket_key, []).append(qn)
+
+    unique_q_count = 0
+    for q_list in buckets.values():
+        kept_bucket: list[str] = []
+        for qn in sorted(q_list, key=lambda s: (len(s), s)):
+            if any(k in qn for k in kept_bucket):
+                continue
+            kept_bucket.append(qn)
+        unique_q_count += len(kept_bucket)
+
     if unique_q_count >= 3:
         score += 12.0
     elif unique_q_count == 2:
         score += 7.0
+
+    # Character / material / tag overlap bonus (max +10.0)
+    char_terms: list[str] = []
+    material_terms: list[str] = []
+    for hit in hits:
+        for part in re.split(r"[,，、/／]+", hit.characters or ""):
+            c_norm = _norm_for_match(part)
+            if c_norm and not _is_placeholder_author(c_norm) and c_norm not in char_terms:
+                char_terms.append(c_norm)
+        for m_raw in (hit.material, (hit.extra or {}).get("series_cn") if hit.extra else ""):
+            m_norm = _norm_for_match(str(m_raw or ""))
+            if (
+                m_norm
+                and len(m_norm) >= 2
+                and m_norm not in {"original", "オリジナル", "unknown"}
+                and m_norm not in material_terms
+            ):
+                material_terms.append(m_norm)
+
+    category_norm = _norm_for_match(str(raw.get("category") or ""))
+    cand_tag_fields = [*tags_norm, *cand_segments]
+    cand_all_fields = [*cand_tag_fields, category_norm] if category_norm else cand_tag_fields
+
+    char_hit = False
+    for ct in char_terms:
+        if len(ct) == 1:
+            if any(ct == f for f in cand_tag_fields):
+                char_hit = True
+                break
+        elif any(ct == f or ct in f for f in cand_tag_fields):
+            char_hit = True
+            break
+
+    material_hit = False
+    for mt in material_terms:
+        if any(mt == f or mt in f or (len(f) >= 2 and f in mt) for f in cand_all_fields):
+            material_hit = True
+            break
+
+    char_mat_bonus = min(10.0, (7.0 if char_hit else 0.0) + (4.5 if material_hit else 0.0))
+    score += char_mat_bonus
 
     max_visual_sim = max((h.similarity or 0.0 for h in hits if h.engine != "ocr"), default=0.0)
     if best_title_source != "ocr" and best_title_sim >= 55.0:
@@ -268,7 +337,7 @@ def score_candidate(
             score += 3.0
 
     # Prevent weak unrelated candidates from floating upward purely due to multi-query keyword overlap
-    if best_title_sim < 45.0 and author_match_score == 0.0 and not direct_id_hit:
+    if best_title_sim < 45.0 and author_match_score == 0.0 and char_mat_bonus < 6.0 and not direct_id_hit:
         score = min(score, 34.5)
 
     if direct_id_hit:
@@ -291,6 +360,8 @@ def score_candidate(
         reasons.append("画师/社团完全吻合")
     elif author_match_score >= 10:
         reasons.append("画师/社团相似")
+    if char_mat_bonus > 0:
+        reasons.append("角色/原作标签吻合")
     if unique_q_count >= 2 and (best_title_sim >= 45.0 or author_match_score > 0):
         reasons.append(f"{unique_q_count} 路线索交叉命中")
     if any(q != to_simplified(q) for q in matched_queries) and best_title_sim >= 50.0:
@@ -312,6 +383,9 @@ async def match_clues_to_jm(
     query_image_sig: dict[str, Any] | None = None,
     expand_authors: bool = True,
     fallback_tag_queries: list[str] | None = None,
+    search_cache: dict[str, list[dict[str, Any]]] | None = None,
+    detail_cache: dict[str, dict[str, Any] | None] | None = None,
+    query_img: Any = None,
 ) -> list[JmCandidate]:
     """Query JMComic concurrently for clues, expand author catalogs, optionally rerank covers, and recall fallback tags."""
     fav_set = favorite_ids or set()
@@ -325,13 +399,21 @@ async def match_clues_to_jm(
                 direct_ids.add(m.group(1))
 
     async def _run_query_text(query_text: str) -> list[dict[str, Any]]:
+        cache_key = normalize_unicode(query_text).casefold()
+        if search_cache is not None and cache_key in search_cache:
+            return list(search_cache[cache_key])
         async with sem:
+            if search_cache is not None and cache_key in search_cache:
+                return list(search_cache[cache_key])
             for attempt in range(2):
                 try:
-                    return await asyncio.wait_for(
+                    rows = await asyncio.wait_for(
                         jm_client.search(query_text, cfg, page=1),
                         timeout=max(12, cfg.request_timeout),
                     )
+                    if search_cache is not None:
+                        search_cache[cache_key] = list(rows)
+                    return rows
                 except Exception:
                     if attempt == 0:
                         await asyncio.sleep(0.25)
@@ -368,7 +450,12 @@ async def match_clues_to_jm(
     for aid in direct_ids:
         if aid not in by_id:
             try:
-                detail = await asyncio.wait_for(jm_client.get_album_detail(aid, cfg), timeout=max(12, cfg.request_timeout))
+                if detail_cache is not None and aid in detail_cache:
+                    detail = detail_cache[aid]
+                else:
+                    detail = await asyncio.wait_for(jm_client.get_album_detail(aid, cfg), timeout=max(12, cfg.request_timeout))
+                    if detail_cache is not None:
+                        detail_cache[aid] = detail
                 if detail:
                     by_id[aid] = detail
                     matched_queries_map[aid] = [aid]
@@ -381,6 +468,39 @@ async def match_clues_to_jm(
         if k not in scoring_map or c.weight > scoring_map[k].weight:
             scoring_map[k] = c
     scoring_clues = list(scoring_map.values())
+
+    # Query Relaxation: if long title queries yielded <2 albums, retry with shorter core phrases
+    if len(by_id) < 2 and scoring_clues:
+        searched_cf = {normalize_unicode(q.query).casefold() for q in auto_queries}
+        relax_queries: list[str] = []
+        relax_seen: set[str] = set()
+        for c in sorted(scoring_clues, key=lambda item: -item.weight):
+            if c.kind not in ("title", "title_tw", "title_cn"):
+                continue
+            raw_q = normalize_unicode(c.query).strip()
+            if len(raw_q) < 9:
+                continue
+            parts = [p.strip(" -–—~·•:：") for p in re.split(r"[\s:：\-–—~～]+", raw_q) if p.strip()]
+            candidate_short = ""
+            for p in parts:
+                if 4 <= len(p) < len(raw_q):
+                    candidate_short = p
+                    break
+            if not candidate_short:
+                cjk_only = "".join(re.findall(r"[\u4e00-\u9fff\u3040-\u30ff]+", raw_q))
+                if len(cjk_only) >= 6:
+                    candidate_short = cjk_only[:7]
+            if candidate_short:
+                cf = candidate_short.casefold()
+                if cf not in searched_cf and cf not in relax_seen:
+                    relax_seen.add(cf)
+                    relax_queries.append(candidate_short)
+            if len(relax_queries) >= 2:
+                break
+        if relax_queries:
+            rx_results = await asyncio.gather(*[_run_query_text(rq) for rq in relax_queries])
+            for rq, rows in zip(relax_queries, rx_results):
+                _ingest_rows(rq, rows, limit=15, is_fallback_row=False)
 
     def _score_preliminary() -> list[tuple[float, str]]:
         scored: list[tuple[float, str]] = []
@@ -483,39 +603,77 @@ async def match_clues_to_jm(
     ]
 
     async def _enrich(aid: str) -> None:
-        async with sem:
-            try:
-                detail = await asyncio.wait_for(jm_client.get_album_detail(aid, cfg), timeout=max(10, cfg.request_timeout))
-                if detail:
-                    merged = dict(by_id[aid])
-                    for k in ("author", "authors", "tags", "page_count"):
-                        if detail.get(k):
-                            merged[k] = detail[k]
-                    if detail.get("category") and not merged.get("category"):
-                        merged["category"] = detail["category"]
-                    by_id[aid] = merged
-            except Exception:
-                pass
+        if detail_cache is not None and aid in detail_cache:
+            detail = detail_cache[aid]
+        else:
+            async with sem:
+                try:
+                    detail = await asyncio.wait_for(jm_client.get_album_detail(aid, cfg), timeout=max(10, cfg.request_timeout))
+                    if detail_cache is not None:
+                        detail_cache[aid] = detail
+                except Exception:
+                    detail = None
+        if detail:
+            merged = dict(by_id[aid])
+            for k in ("author", "authors", "tags", "page_count"):
+                if detail.get(k):
+                    merged[k] = detail[k]
+            if detail.get("category") and not merged.get("category"):
+                merged["category"] = detail["category"]
+            by_id[aid] = merged
 
     if enrich_ids:
         await asyncio.gather(*[_enrich(aid) for aid in enrich_ids])
 
-    # Optional visual cover boost on top 6 candidates (bounded to 4s)
+    # Optional visual cover boost on top 6 candidates (bounded to 4s), with SIFT fallback for cropped/watermarked covers
     visual_bonus_map: dict[str, tuple[float, str]] = {}
-    if query_image_sig is not None and hasattr(jm_client, "get_cover_path"):
+    if (query_image_sig is not None or query_img is not None) and hasattr(jm_client, "get_cover_path"):
         top_cover_ids = [aid for _, aid in preliminary[:6]]
+        cover_sift_qfeat: Any = None
+        cover_sift_checked = False
+        cover_sift_lock = asyncio.Lock()
+
+        async def _get_cover_qfeat() -> Any:
+            nonlocal cover_sift_qfeat, cover_sift_checked
+            if cover_sift_checked:
+                return cover_sift_qfeat
+            async with cover_sift_lock:
+                if cover_sift_checked:
+                    return cover_sift_qfeat
+                cover_sift_checked = True
+                if query_img is not None:
+                    qw, qh = getattr(query_img, "size", (0, 0))
+                    if qh > 0 and 0.5 <= (qw / float(qh)) <= 1.15:
+                        from app.jm.page_verifier import prepare_query_features
+
+                        qfeat_tmp = await asyncio.to_thread(prepare_query_features, query_img)
+                        if qfeat_tmp.descriptors is not None and len(qfeat_tmp.descriptors) >= 12:
+                            cover_sift_qfeat = qfeat_tmp
+                return cover_sift_qfeat
 
         async def _check_cover(aid: str) -> None:
             try:
                 cover_path = await asyncio.wait_for(jm_client.get_cover_path(aid, cfg), timeout=3.5)
                 if cover_path and cover_path.is_file():
                     cover_img = load_image_from_bytes(cover_path.read_bytes())
-                    cover_sig = compute_visual_signature(cover_img)
-                    vis_sim, dhash_sim, _ = visual_similarity_detail(query_image_sig, cover_sig)
-                    if dhash_sim >= 78.0 and vis_sim >= 80.0:
-                        visual_bonus_map[aid] = (14.0, "封面视觉高度一致")
-                    elif dhash_sim >= 70.0 and vis_sim >= 74.0:
-                        visual_bonus_map[aid] = (6.0, "封面视觉相似")
+                    matched_dhash = False
+                    if query_image_sig is not None:
+                        cover_sig = compute_visual_signature(cover_img)
+                        vis_sim, dhash_sim, _ = visual_similarity_detail(query_image_sig, cover_sig)
+                        if dhash_sim >= 78.0 and vis_sim >= 80.0:
+                            visual_bonus_map[aid] = (14.0, "封面视觉高度一致")
+                            matched_dhash = True
+                        elif dhash_sim >= 70.0 and vis_sim >= 74.0:
+                            visual_bonus_map[aid] = (6.0, "封面视觉相似")
+                            matched_dhash = True
+                    if not matched_dhash and query_img is not None:
+                        qfeat = await _get_cover_qfeat()
+                        if qfeat is not None:
+                            from app.jm.page_verifier import match_query_to_page
+
+                            ok_sift, _, _ = await asyncio.to_thread(match_query_to_page, qfeat, cover_img)
+                            if ok_sift:
+                                visual_bonus_map[aid] = (14.0, "封面视觉高度一致")
             except Exception:
                 pass
 
@@ -609,11 +767,26 @@ def classify_edition_label(title: str, tags: list[str] | None = None) -> tuple[s
     return (" · ".join(labels[:2]), weight)
 
 
+_EPISODE_NUM_RE = re.compile(r"(?:第\s*0*(\d+)\s*[话話回章]|\b(?:ch\.?|chapter|ep\.?)\s*0*(\d+)\b)", re.I)
+
+
+def _extract_episode_num(title: str) -> str | None:
+    """Extract normalized integer episode/chapter number string if present."""
+    simp = to_simplified(title or "")
+    m = _EPISODE_NUM_RE.search(simp)
+    if not m:
+        return None
+    num = m.group(1) or m.group(2)
+    return str(int(num)) if num and num.isdigit() else None
+
+
 def normalize_work_group_key(title: str) -> str:
     """Compute canonical simplified work key with doujin/translation brackets stripped."""
     cleaned = strip_all_brackets_for_compare(title)
     simp = to_simplified(cleaned).casefold()
-    simp = re.sub(r"(?:dl版|无修正|中国翻译|ai汉化|完整版|第\s*\d+\s*[话回章])", "", simp, flags=re.I)
+    simp = re.sub(r"第\s*0*(\d+)\s*[话回章]", r"ep\1", simp, flags=re.I)
+    simp = re.sub(r"\b(?:ch\.?|chapter|ep\.?)\s*0*(\d+)\b", r"ep\1", simp, flags=re.I)
+    simp = re.sub(r"(?:dl版|无修正|中国翻译|ai汉化|完整版)", "", simp, flags=re.I)
     return re.sub(r"[\W_]+", "", simp)
 
 
@@ -622,11 +795,20 @@ def _authors_compatible(a1: str, t1: str, a2: str, t2: str) -> bool:
     _, p2, _ = strip_doujin_brackets(t2)
     n1 = to_simplified(a1 or p1).casefold().strip()
     n2 = to_simplified(a2 or p2).casefold().strip()
-    if not n1 or not n2 or n1 in {"禁漫娘", "unknown", "无"} or n2 in {"禁漫娘", "unknown", "无"}:
+    if _is_placeholder_author(n1) or _is_placeholder_author(n2):
         return True
     if n1 == n2 or (min(len(n1), len(n2)) >= 2 and (n1 in n2 or n2 in n1)):
         return True
     return fuzz.ratio(n1, n2) >= 82.0
+
+
+def _episodes_compatible(t1: str, t2: str) -> bool:
+    """Prevent distinct numbered episodes/chapters of the same series from collapsing together."""
+    e1 = _extract_episode_num(t1)
+    e2 = _extract_episode_num(t2)
+    if e1 is not None and e2 is not None and e1 != e2:
+        return False
+    return True
 
 
 def group_candidate_versions(candidates: list[JmCandidate]) -> list[JmCandidate]:
@@ -682,6 +864,8 @@ def group_candidate_versions(candidates: list[JmCandidate]) -> list[JmCandidate]
                     continue
                 rep = groups[idx][0]
                 if not _authors_compatible(cand.author, cand.title, rep.author, rep.title):
+                    continue
+                if not all(_episodes_compatible(cand.title, m.title) for m in groups[idx]):
                     continue
                 if wkey == existing_key or (min(len(wkey), len(existing_key)) >= 5 and fuzz.ratio(wkey, existing_key) >= 90.0):
                     groups[idx].append(cand)

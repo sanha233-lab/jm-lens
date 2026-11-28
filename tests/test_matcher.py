@@ -3,8 +3,8 @@
 import asyncio
 
 from app.config import AppConfig
-from app.engines.models import ExtractedClue, UpstreamHit
-from app.jm.matcher import match_clues_to_jm, score_candidate
+from app.engines.models import ExtractedClue, JmCandidate, UpstreamHit
+from app.jm.matcher import group_candidate_versions, match_clues_to_jm, normalize_work_group_key, score_candidate
 
 
 def test_score_candidate_prefers_title_and_author_match():
@@ -365,6 +365,134 @@ def test_placeholder_author_no_self_inflation_and_short_token_guard():
     assert "700003" in by_id_c  # Sibling discovered by seed author expansion
     assert "画师/社团完全吻合" not in by_id_c["700001"].match_reasons  # Seed album must not self-inflate
     assert by_id_c["700001"].matched_queries == ["完全命中的测试作品"]
+
+
+def test_jp_shinjitai_scoring_and_anti_inflation():
+    clues = [
+        ExtractedClue(query="夜桜の悪魔剣士", kind="title", weight=1.4, source_engine="ehentai"),
+        ExtractedClue(query="夜桜", kind="title", weight=1.2, source_engine="ehentai"),
+        ExtractedClue(query="山田 夜桜の悪魔剣士", kind="author_title", weight=1.1, source_engine="ehentai"),
+    ]
+    cand = {
+        "album_id": "880011",
+        "title": "[山田] 夜櫻的惡魔劍士 [中國翻譯]",
+        "author": "山田",
+        "tags": [],
+    }
+    # Same-engine derived title substrings must not inflate cross-engine bonus to "2/3 路线索交叉命中"
+    score_single_src, reasons_single = score_candidate(
+        cand,
+        clues,
+        [],
+        ["夜桜の悪魔剣士", "夜桜", "山田 夜桜の悪魔剣士"],
+    )
+    assert score_single_src >= 70.0
+    assert not any("路线索交叉命中" in r for r in reasons_single)
+
+    # Distinct engines/dimensions DO earn cross-validation bonus
+    multi_clues = [
+        ExtractedClue(query="夜桜の悪魔剣士", kind="title", weight=1.4, source_engine="ehentai"),
+        ExtractedClue(query="山田", kind="author", weight=1.1, source_engine="saucenao"),
+    ]
+    score_multi, reasons_multi = score_candidate(cand, multi_clues, [], ["夜桜の悪魔剣士", "山田"])
+    assert score_multi > score_single_src
+    assert "2 路线索交叉命中" in reasons_multi
+
+
+def test_version_grouping_placeholder_authors_and_distinct_episodes():
+    assert normalize_work_group_key("同人系列 第1話 [中国翻訳]") != normalize_work_group_key("同人系列 第2話 [中国翻訳]")
+
+    c_p1_cn = JmCandidate(album_id="201", title="[高嶋] 校园故事 第1话 [中国翻訳]", author="不確定", score=86.0)
+    c_p1_raw = JmCandidate(album_id="202", title="[高嶋] 校园故事 第1話 [DL版]", author="高嶋", score=85.0)
+    c_p2 = JmCandidate(album_id="203", title="[高嶋] 校园故事 第2话 [中国翻訳]", author="高嶋", score=85.5)
+
+    grouped = group_candidate_versions([c_p1_raw, c_p1_cn, c_p2])
+    assert len(grouped) == 2  # Episode 1 collapses with placeholder author; Episode 2 stays separate
+    ep1 = next(c for c in grouped if "201" == c.album_id or any(a.album_id == "201" for a in c.alt_versions))
+    assert ep1.album_id == "201"
+    assert [a.album_id for a in ep1.alt_versions] == ["202"]
+
+
+def test_character_material_tag_bonus_and_weak_guard():
+    hits = [UpstreamHit(engine="wd14", title="ブルーアーカイブ ホシノ", characters="ホシノ", material="碧蓝档案")]
+    c_char_match = {"album_id": "301", "title": "夏日的海边故事", "author": "", "tags": ["碧蓝档案", "ホシノ"]}
+    c_mat_only = {"album_id": "302", "title": "完全无关路人本", "author": "", "tags": ["碧蓝档案"]}
+
+    s_char, r_char = score_candidate(c_char_match, [], hits, [])
+    s_mat, _ = score_candidate(c_mat_only, [], hits, [])
+    assert "角色/原作标签吻合" in r_char
+    assert s_char > s_mat
+    assert s_mat <= 34.5  # Material-only without title/author remains weak-capped
+
+
+def test_jm_cache_reuse_and_query_relaxation():
+    search_calls: list[str] = []
+    detail_calls: list[str] = []
+
+    class CachedRelaxJmClient:
+        async def search(self, query: str, cfg: AppConfig, page: int = 1):
+            search_calls.append(query)
+            if query == "超长副标题测试作品":
+                return [
+                    {"album_id": "555001", "title": "[测试画师] 超长副标题测试作品：完全版", "author": "测试画师", "tags": ["纯爱"]}
+                ]
+            return []
+
+        async def get_album_detail(self, album_id: str, cfg: AppConfig):
+            detail_calls.append(album_id)
+            return {"album_id": album_id, "title": "[测试画师] 超长副标题测试作品：完全版", "author": "测试画师", "tags": ["纯爱"], "page_count": 20}
+
+    s_cache: dict[str, list[dict]] = {}
+    d_cache: dict[str, dict | None] = {}
+    long_clue = ExtractedClue(query="超长副标题测试作品：完全未收录后缀篇", kind="title", weight=1.4, source_engine="yandex")
+
+    cands1 = asyncio.run(
+        match_clues_to_jm(
+            auto_queries=[long_clue],
+            all_clues=[long_clue],
+            hits=[],
+            jm_client=CachedRelaxJmClient(),  # type: ignore[arg-type]
+            cfg=AppConfig(),
+            expand_authors=False,
+            search_cache=s_cache,
+            detail_cache=d_cache,
+        )
+    )
+    assert any(c.album_id == "555001" for c in cands1)
+    assert len(search_calls) == 2  # Original long query + relaxed short query
+    first_detail_count = len(detail_calls)
+
+    # Wave 2 rerun with identical queries must hit caches cleanly with 0 extra JM API calls
+    cands2 = asyncio.run(
+        match_clues_to_jm(
+            auto_queries=[long_clue],
+            all_clues=[long_clue],
+            hits=[],
+            jm_client=CachedRelaxJmClient(),  # type: ignore[arg-type]
+            cfg=AppConfig(),
+            expand_authors=False,
+            search_cache=s_cache,
+            detail_cache=d_cache,
+        )
+    )
+    assert any(c.album_id == "555001" for c in cands2)
+    assert len(search_calls) == 2
+    assert len(detail_calls) == first_detail_count
+
+
+def test_wave1_high_confidence_helper():
+    from app.server import _is_wave1_high_confidence
+
+    strong = JmCandidate(album_id="1", title="T", score=93.0, match_reasons=["核心书名高度匹配", "画师/社团完全吻合"])
+    direct = JmCandidate(album_id="2", title="T2", score=96.0, match_reasons=["直连车牌命中"])
+    weak_fb = JmCandidate(album_id="3", title="T3", score=95.0, is_fallback=True, match_reasons=["直连车牌命中"])
+    mid = JmCandidate(album_id="4", title="T4", score=89.0, match_reasons=["核心书名高度匹配", "画师/社团完全吻合"])
+
+    assert _is_wave1_high_confidence([strong]) is True
+    assert _is_wave1_high_confidence([direct]) is True
+    assert _is_wave1_high_confidence([weak_fb]) is False
+    assert _is_wave1_high_confidence([mid]) is False
+
 
 
 

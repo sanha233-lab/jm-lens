@@ -76,6 +76,43 @@ def _prune_proxy_cache(cache_dir: Path, max_entries: int = 300) -> None:
         pass
 
 
+def _is_wave1_high_confidence(cands: list[JmCandidate]) -> bool:
+    """Return True when Wave 1 already produced a high-confidence candidate worth early verification."""
+    if not cands:
+        return False
+    top = cands[0]
+    if top.is_fallback or top.score < 92.0:
+        return False
+    reasons = set(top.match_reasons or [])
+    if "直连车牌命中" in reasons or "封面视觉高度一致" in reasons:
+        return True
+    has_title = "核心书名高度匹配" in reasons
+    has_author = "画师/社团完全吻合" in reasons or "画师/社团相似" in reasons
+    return has_title and has_author
+
+
+def _select_hits_for_vlm_synthesis(hits: list[UpstreamHit], limit: int = 25) -> list[UpstreamHit]:
+    """Select diverse top hits across engines so Wave 2 Google Lens and E-Hentai hits aren't crowded out."""
+    priority = ("ehentai", "saucenao", "google_lens", "bing", "baidu", "wd14", "animetrace", "yandex", "ocr", "vlm")
+    by_eng: dict[str, list[UpstreamHit]] = {}
+    for h in hits:
+        by_eng.setdefault(h.engine, []).append(h)
+    selected: list[UpstreamHit] = []
+    for eng in priority:
+        cap = 5 if eng in ("ehentai", "google_lens", "yandex") else 3
+        for item in (by_eng.get(eng) or [])[:cap]:
+            selected.append(item)
+            if len(selected) >= limit:
+                return selected
+    for eng, items in by_eng.items():
+        if eng not in priority:
+            for item in items[:3]:
+                selected.append(item)
+                if len(selected) >= limit:
+                    return selected
+    return selected[:limit]
+
+
 @dataclass
 class SearchJob:
     """Tracks live progress and SSE event replay for an asynchronous search pipeline."""
@@ -451,6 +488,9 @@ def create_app(
 
         async def _pipeline() -> None:
             try:
+                jm_search_cache: dict[str, list[dict[str, Any]]] = {}
+                jm_detail_cache: dict[str, dict[str, Any] | None] = {}
+
                 async def _on_engine(res: EngineResult) -> None:
                     job.emit("engine_done", res.model_dump())
 
@@ -485,6 +525,9 @@ def create_app(
                             cfg=cfg,
                             favorite_ids=fav_ids,
                             query_image_sig=query_sig,
+                            search_cache=jm_search_cache,
+                            detail_cache=jm_detail_cache,
+                            query_img=trimmed_img,
                         )
                     else:
                         job.emit("stage", {"stage": "jm", "message": "未提取到可用标题或画师线索，跳过站内反查"})
@@ -546,6 +589,9 @@ def create_app(
                             query_image_sig=query_sig,
                             expand_authors=True,
                             fallback_tag_queries=vlm_tags1 if effective_mode == "fast" else None,
+                            search_cache=jm_search_cache,
+                            detail_cache=jm_detail_cache,
+                            query_img=trimmed_img,
                         )
                     display_w1 = _apply_grouping(jm_candidates1)
                     job.emit(
@@ -563,118 +609,170 @@ def create_app(
                     jm_candidates = display_w1
 
                     if effective_mode == "deep":
-                        job.emit(
-                            "stage",
-                            {
-                                "stage": "deep",
-                                "message": f"第 1 波已返回 {len(display_w1)} 条，启动第 2 波 Google Lens / 多分格 / VLM 深度冗余扩搜...",
-                            },
-                        )
+                        early_verified = False
+                        if cfg.enable_page_verify and _is_wave1_high_confidence(display_w1) and hasattr(jm, "fetch_page_image"):
+                            job.emit(
+                                "stage",
+                                {
+                                    "stage": "verify",
+                                    "message": "第 1 波已高置信命中，正在对 Top 候选快速内页实锤...",
+                                },
+                            )
+                            early_cfg = cfg.model_copy(
+                                update={
+                                    "page_verify_top_n": min(2, len(display_w1)),
+                                    "page_verify_budget_sec": min(14, int(cfg.page_verify_budget_sec)),
+                                }
+                            )
 
-                        async def _run_vlm_synth() -> tuple[list[UpstreamHit], list[str]]:
-                            if not enabled_engines.get("vlm", False):
-                                return [], []
-                            return await synthesize_clues_with_vlm(search_bytes, w1_all_hits, cfg)
+                            async def _on_early_verify_progress(prog: dict[str, Any]) -> None:
+                                job.emit("verify_progress", prog)
 
-                        deep_results, (vlm_synth_hits, vlm_tags2) = await asyncio.gather(
-                            run_deep_expansion(
+                            early_checked = await verify_candidates_pages(
+                                candidates=display_w1,
+                                query_img=trimmed_img,
+                                query_ocr_lines=job.ocr_lines,
+                                jm_client=jm,
+                                cfg=early_cfg,
+                                thumbs_dir=resolved_thumbs,
+                                job_id=job_id,
+                                on_progress=_on_early_verify_progress,
+                            )
+                            if any(c.page_match and c.page_match.verified for c in early_checked):
+                                jm_candidates = _apply_grouping(early_checked)
+                                early_verified = True
+                                job.emit(
+                                    "jm_done",
+                                    {
+                                        "wave": 3,
+                                        "is_final": True,
+                                        "candidates": [c.model_dump() for c in jm_candidates],
+                                    },
+                                )
+
+                        if not early_verified:
+                            job.emit(
+                                "stage",
+                                {
+                                    "stage": "deep",
+                                    "message": f"第 1 波已返回 {len(display_w1)} 条，启动第 2 波 Google Lens / 多分格 / VLM 深度冗余扩搜...",
+                                },
+                            )
+
+                            deep_results = await run_deep_expansion(
                                 trimmed_img,
                                 cfg,
                                 enabled_engines=enabled_engines,
                                 on_engine_done=_on_engine,
                                 has_ai_watermark=has_wm,
-                            ),
-                            _run_vlm_synth(),
-                        )
-
-                        w2_new_hits = [h for r in deep_results if r.status == "ok" for h in r.hits]
-                        w2_bridge_hits = await resolve_cross_site_metadata(w2_new_hits, cfg)
-
-                        extra_to_merge = list(deep_results)
-                        if vlm_synth_hits:
-                            extra_to_merge.append(EngineResult(engine="vlm", status="ok", hits=vlm_synth_hits))
-                        if w2_bridge_hits:
-                            extra_to_merge.append(EngineResult(engine="ehentai", status="ok", hits=w2_bridge_hits))
-
-                        before_counts = {er.engine: len(er.hits) for er in engine_results}
-                        engine_results = merge_engine_results(engine_results, extra_to_merge)
-                        for er in engine_results:
-                            if er.engine in ("yandex", "bing", "baidu", "vlm", "ehentai") and len(er.hits) > before_counts.get(er.engine, 0):
-                                job.emit("engine_done", er.model_dump())
-
-                        auto_q2, all_clues = extract_clues_from_engine_results(engine_results, max_auto_queries=10)
-                        job.ocr_lines = _extract_ocr_dialogue_lines(engine_results, all_clues)
-                        job.emit(
-                            "clues_ready",
-                            {
-                                "wave": 2,
-                                "auto_queries": [c.model_dump() for c in auto_q2],
-                                "clues": [c.model_dump() for c in all_clues],
-                            },
-                        )
-
-                        all_hits = [h for r in engine_results if r.status == "ok" for h in r.hits]
-                        all_fb_tags: list[str] = []
-                        for t in [*vlm_tags1, *vlm_tags2]:
-                            if t and t not in all_fb_tags:
-                                all_fb_tags.append(t)
-
-                        raw_w2: list[JmCandidate] = list(jm_candidates1)
-                        if auto_q2 or all_fb_tags:
-                            job.emit("stage", {"stage": "jm", "message": f"第 2 波：使用 {len(auto_q2)} 组综合线索精排重算..."})
-                            raw_w2 = await match_clues_to_jm(
-                                auto_queries=auto_q2,
-                                all_clues=all_clues,
-                                hits=all_hits,
-                                jm_client=jm,
-                                cfg=cfg,
-                                favorite_ids=fav_ids,
-                                query_image_sig=query_sig,
-                                expand_authors=True,
-                                fallback_tag_queries=all_fb_tags[:3],
                             )
-                        jm_candidates = _apply_grouping(raw_w2)
-                        will_verify = bool(cfg.enable_page_verify and jm_candidates)
-                        job.emit(
-                            "jm_done",
-                            {
-                                "wave": 2,
-                                "is_final": not will_verify,
-                                "candidates": [c.model_dump() for c in jm_candidates],
-                            },
-                        )
 
-                        if will_verify:
+                            w2_new_hits = [h for r in deep_results if r.status == "ok" for h in r.hits]
+                            w2_bridge_hits = await resolve_cross_site_metadata(w2_new_hits, cfg)
+
+                            extra_to_merge = list(deep_results)
+                            if w2_bridge_hits:
+                                extra_to_merge.append(EngineResult(engine="ehentai", status="ok", hits=w2_bridge_hits))
+
+                            before_counts = {er.engine: len(er.hits) for er in engine_results}
+                            engine_results = merge_engine_results(engine_results, extra_to_merge)
+
+                            has_w1_strong = any((not c.is_fallback) and c.score >= 90.0 for c in display_w1)
+                            has_w2_new = bool(w2_new_hits or w2_bridge_hits)
+                            vlm_tags2: list[str] = []
+                            if enabled_engines.get("vlm", False) and ((not has_w1_strong) or has_w2_new):
+                                merged_all_hits = [h for r in engine_results if r.status == "ok" for h in r.hits]
+                                vlm_synth_hits, vlm_tags2 = await synthesize_clues_with_vlm(
+                                    search_bytes,
+                                    _select_hits_for_vlm_synthesis(merged_all_hits),
+                                    cfg,
+                                )
+                                if vlm_synth_hits:
+                                    engine_results = merge_engine_results(
+                                        engine_results,
+                                        [EngineResult(engine="vlm", status="ok", hits=vlm_synth_hits)],
+                                    )
+
+                            for er in engine_results:
+                                if er.engine in ("yandex", "bing", "baidu", "vlm", "ehentai") and len(er.hits) > before_counts.get(er.engine, 0):
+                                    job.emit("engine_done", er.model_dump())
+
+                            auto_q2, all_clues = extract_clues_from_engine_results(engine_results, max_auto_queries=10)
+                            job.ocr_lines = _extract_ocr_dialogue_lines(engine_results, all_clues)
                             job.emit(
-                                "stage",
+                                "clues_ready",
                                 {
-                                    "stage": "verify",
-                                    "message": "第 3 波：正在抽检 Top 候选本子内页进行视觉实锤比对...",
+                                    "wave": 2,
+                                    "auto_queries": [c.model_dump() for c in auto_q2],
+                                    "clues": [c.model_dump() for c in all_clues],
                                 },
                             )
 
-                            async def _on_verify_progress(prog: dict[str, Any]) -> None:
-                                job.emit("verify_progress", prog)
+                            all_hits = [h for r in engine_results if r.status == "ok" for h in r.hits]
+                            all_fb_tags: list[str] = []
+                            for t in [*vlm_tags1, *vlm_tags2]:
+                                if t and t not in all_fb_tags:
+                                    all_fb_tags.append(t)
 
-                            verified_cands = await verify_candidates_pages(
-                                candidates=jm_candidates,
-                                query_img=trimmed_img,
-                                query_ocr_lines=job.ocr_lines,
-                                jm_client=jm,
-                                cfg=cfg,
-                                thumbs_dir=resolved_thumbs,
-                                job_id=job_id,
-                                on_progress=_on_verify_progress,
-                            )
-                            jm_candidates = _apply_grouping(verified_cands)
+                            raw_w2: list[JmCandidate] = list(jm_candidates1)
+                            if auto_q2 or all_fb_tags:
+                                job.emit("stage", {"stage": "jm", "message": f"第 2 波：使用 {len(auto_q2)} 组综合线索精排重算..."})
+                                raw_w2 = await match_clues_to_jm(
+                                    auto_queries=auto_q2,
+                                    all_clues=all_clues,
+                                    hits=all_hits,
+                                    jm_client=jm,
+                                    cfg=cfg,
+                                    favorite_ids=fav_ids,
+                                    query_image_sig=query_sig,
+                                    expand_authors=True,
+                                    fallback_tag_queries=all_fb_tags[:3],
+                                    search_cache=jm_search_cache,
+                                    detail_cache=jm_detail_cache,
+                                    query_img=trimmed_img,
+                                )
+                            jm_candidates = _apply_grouping(raw_w2)
+                            will_verify = bool(cfg.enable_page_verify and jm_candidates)
                             job.emit(
                                 "jm_done",
                                 {
-                                    "wave": 3,
-                                    "is_final": True,
+                                    "wave": 2,
+                                    "is_final": not will_verify,
                                     "candidates": [c.model_dump() for c in jm_candidates],
                                 },
                             )
+
+                            if will_verify:
+                                job.emit(
+                                    "stage",
+                                    {
+                                        "stage": "verify",
+                                        "message": "第 3 波：正在抽检 Top 候选本子内页进行视觉实锤比对...",
+                                    },
+                                )
+
+                                async def _on_verify_progress(prog: dict[str, Any]) -> None:
+                                    job.emit("verify_progress", prog)
+
+                                verified_cands = await verify_candidates_pages(
+                                    candidates=jm_candidates,
+                                    query_img=trimmed_img,
+                                    query_ocr_lines=job.ocr_lines,
+                                    jm_client=jm,
+                                    cfg=cfg,
+                                    thumbs_dir=resolved_thumbs,
+                                    job_id=job_id,
+                                    on_progress=_on_verify_progress,
+                                )
+                                jm_candidates = _apply_grouping(verified_cands)
+                                job.emit(
+                                    "jm_done",
+                                    {
+                                        "wave": 3,
+                                        "is_final": True,
+                                        "candidates": [c.model_dump() for c in jm_candidates],
+                                    },
+                                )
 
                 created_at = utc_now_iso()
                 payload = SearchPayload(
