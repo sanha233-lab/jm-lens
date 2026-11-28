@@ -1,4 +1,4 @@
-"""Evaluate JM Lens accuracy and latency against D:\\题库\\答案.xlsx (or custom benchmark dir)."""
+"""Evaluate JM Lens accuracy and latency against a benchmark directory (containing images and answers.xlsx)."""
 
 from __future__ import annotations
 
@@ -39,7 +39,7 @@ from app.paths import get_thumbs_dir
 
 
 def load_answers_xlsx(xlsx_path: Path) -> dict[str, str]:
-    """Read (image_stem -> expected_jm_id) pairs from D:\\题库\\答案.xlsx using stdlib."""
+    """Read (image_stem -> expected_jm_id) pairs from an Excel workbook (.xlsx) using stdlib."""
     with zipfile.ZipFile(xlsx_path) as zf:
         ss: list[str] = []
         ns = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
@@ -257,8 +257,8 @@ async def main_async(args: argparse.Namespace) -> int:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Evaluate JM Lens recall & ranking on D:\\题库")
-    parser.add_argument("--dir", default=r"D:\题库", help="Benchmark folder containing images and 答案.xlsx")
+    parser = argparse.ArgumentParser(description="Evaluate JM Lens recall & ranking on a benchmark dataset")
+    parser.add_argument("--dir", default="benchmark", help="Benchmark folder containing images and 答案.xlsx")
     parser.add_argument("--mode", choices=("deep", "fast"), default="deep")
     parser.add_argument("--timeout", type=int, default=18)
     parser.add_argument("--verify", action="store_true", help="Run Wave-3 inner-page verification & version grouping")
