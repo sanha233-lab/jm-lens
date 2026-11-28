@@ -69,3 +69,22 @@
 - `tests/test_upstream_fixtures.py`：Q01 从「线索层已修复」退回「待重构」xfail 组。
 - 端到端 after5 因 4/15 题耗时超过 40 分钟被终止，未产出完整报告；其已完成的 4 题（Q01 FAIL、Q02 回退、Q03 OK、Q04 FAIL）足以支持本次回滚判断。
 - 回滚点 `317bb54`。
+
+## 2026-11-28 - Task: 固化离线评测夹具并提交
+
+### What was done
+- 把两层离线夹具、三份测试、采集脚本与两篇文档一并提交（6841421），使识别链路的本地改动可以在秒级验证，而不必每次跑十几分钟的端到端评测。
+- 补充接手文档 `docs/testing-fixtures.md`：说明两层夹具各自验证什么、如何重新采集、以及三处 strict-xfail 分别锁定了哪三个已知缺陷。
+- 采集脚本 `scripts/capture_jm_fixtures.py` 从临时目录移入仓库，并把硬编码的本机绝对路径改为相对仓库根，代理可通过 `JM_CAPTURE_PROXY` 覆盖。
+
+### Testing
+- `pytest -q` → 113 passed, 7 skipped, 3 xfailed, 1 warning（提交前复跑）。
+- `python -m py_compile scripts/capture_jm_fixtures.py` → 通过。
+- 已推送至 origin/main，`git rev-list --left-right --count origin/main...HEAD` → 0 0。
+
+### Notes
+- `docs/testing-fixtures.md`（新增）：夹具用途、采集方式、xfail 语义、注意事项。
+- `scripts/capture_jm_fixtures.py`（新增）：检索层夹具重采集脚本，依赖上游层夹具与网络。
+- `progress.md`：本条记录。
+- 上游层夹具无法从仓库内重建，因为它依赖 15 张真实测试图与外部评测套件（不纳入仓库），文档已写明这一点。
+- 回滚点：`6841421^`（即 `317bb54`）。
