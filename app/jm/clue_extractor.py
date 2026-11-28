@@ -53,6 +53,14 @@ WEB_PUBLISHER_NOISE_RE = re.compile(
     r"b站评论区|月台上的女人|cosp|fandom)",
     re.I,
 )
+# Pagination / site-chrome fragments that surface as "titles" in web-engine snippets
+_NAV_FRAGMENT_RE = re.compile(
+    r"^(?:page\s+\d+\s+(?:of|/)\s+\d+|page\s+\d+|\d+\s+(?:results?|pages?)|"
+    r"画像検索|サイト内検索|トップページ|"
+    r"コミックDAYS|マンガUP[!！]?|コミックシーモア|めちゃコミック|カドコミ)$",
+    re.I,
+)
+
 GENERIC_BLACKLIST_PHRASES = {
     "unknown",
     "original",
@@ -431,6 +439,13 @@ def _has_unbalanced_brackets(text: str) -> bool:
     )
 
 
+# 'user on X: "RT @handle: <real title>' — attribution furniture around the real title
+_SOCIAL_ATTRIBUTION_RE = re.compile(
+    r'^[^\s:：]{1,32}\s+on\s+(?:X|Twitter)\s*[:：]\s*"?\s*(?:RT\s+@[A-Za-z0-9_]{1,20}\s*[:：]\s*"?\s*)?',
+    re.I,
+)
+
+
 def _repair_truncated_brackets(text: str) -> str:
     """Repair search-snippet titles truncated at left or right bracket boundaries."""
     out = re.sub(r"(?:\.\.\.|…)+$", "", normalize_unicode(text)).strip()
@@ -472,6 +487,7 @@ def _repair_truncated_brackets(text: str) -> str:
         else:
             break
 
+    out = _SOCIAL_ATTRIBUTION_RE.sub("", out).strip()
     return out
 
 
@@ -827,6 +843,8 @@ def extract_clues_from_hits(hits: Iterable[UpstreamHit], max_auto_queries: int =
         if _is_broken_fragment(q):
             return
         if q.lower() in GENERIC_BLACKLIST_PHRASES:
+            return
+        if _NAV_FRAGMENT_RE.match(q):
             return
         if weight >= 0.72 and kind not in ("title_tw", "title_cn") and source_engine:
             nk = to_simplified(q).casefold()
