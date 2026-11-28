@@ -60,6 +60,9 @@ def test_danbooru_character_mapping_and_wiki_other_names():
     picked = _pick_cjk_name_from_wiki(["電(艦隊これくしょん)", "電(艦これ)", "電", "いなづま"])
     assert picked == "電"
 
+    picked_full = _pick_cjk_name_from_wiki(["桜", "間桐桜", "まとうさくら"])
+    assert picked_full == "間桐桜"
+
 
 def test_animetrace_parser_filters_not_confident_and_preserves_confident():
     payload = {

@@ -169,9 +169,201 @@ SPACED_CJK_RE = re.compile(r"(?<=[\u3040-\u30ff\u4e00-\u9fff\u30fc])\s+(?=[\u304
 
 CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 JAPANESE_KANA_RE = re.compile(r"[\u3040-\u30ff]")
+DLSITE_RJ_RE = re.compile(r"\b(RJ\d{6,8})\b", re.I)
 LEADING_LEADING_BRACKET_RE = re.compile(r"^\s*(?:\([^()]*\)\s*)*\[([^\[\]]+)\]\s*")
 TRAILING_BRACKET_RE = re.compile(r"\s*[\[\(【]([^\[\]\(\)【】]*)[\]\)】]\s*$")
 ANY_BRACKET_RE = re.compile(r"\[[^\]]*\]|【[^】]*】|\([^)]*\)")
+
+# Map Japanese shinjitai (not handled by zhconv) to Traditional Chinese before SC/TC conversion
+JP_SHINJITAI_TO_TRAD = str.maketrans(
+    {
+        "桜": "櫻",
+        "沢": "澤",
+        "黒": "黑",
+        "剣": "劍",
+        "悪": "惡",
+        "変": "變",
+        "広": "廣",
+        "気": "氣",
+        "発": "發",
+        "髪": "髮",
+        "竜": "龍",
+        "姫": "姬",
+        "獣": "獸",
+        "嬢": "孃",
+        "実": "實",
+        "楽": "樂",
+        "絵": "繪",
+        "続": "續",
+        "読": "讀",
+        "売": "賣",
+        "転": "轉",
+        "軽": "輕",
+        "駅": "驛",
+        "駆": "驅",
+        "騒": "騷",
+        "験": "驗",
+        "鉄": "鐵",
+        "銭": "錢",
+        "録": "錄",
+        "闘": "鬥",
+        "酔": "醉",
+        "釈": "釋",
+        "辺": "邊",
+        "遅": "遲",
+        "黙": "默",
+        "齢": "齡",
+        "歯": "齒",
+        "斎": "齋",
+        "斉": "齊",
+        "蔵": "藏",
+        "薬": "藥",
+        "芸": "藝",
+        "両": "兩",
+        "亜": "亞",
+        "仮": "假",
+        "伝": "傳",
+        "仏": "佛",
+        "価": "價",
+        "児": "兒",
+        "党": "黨",
+        "円": "圓",
+        "写": "寫",
+        "処": "處",
+        "労": "勞",
+        "勧": "勸",
+        "励": "勵",
+        "単": "單",
+        "厳": "嚴",
+        "囲": "圍",
+        "図": "圖",
+        "団": "團",
+        "圧": "壓",
+        "塩": "鹽",
+        "壊": "壞",
+        "声": "聲",
+        "奨": "獎",
+        "学": "學",
+        "対": "對",
+        "専": "專",
+        "届": "屆",
+        "属": "屬",
+        "巣": "巢",
+        "帰": "歸",
+        "庁": "廳",
+        "弾": "彈",
+        "当": "當",
+        "従": "從",
+        "徳": "德",
+        "応": "應",
+        "悩": "惱",
+        "惨": "慘",
+        "戯": "戲",
+        "択": "擇",
+        "担": "擔",
+        "拠": "據",
+        "拡": "擴",
+        "挙": "舉",
+        "挿": "插",
+        "捜": "搜",
+        "揺": "搖",
+        "摂": "攝",
+        "撃": "擊",
+        "数": "數",
+        "断": "斷",
+        "暁": "曉",
+        "昼": "晝",
+        "暦": "曆",
+        "条": "條",
+        "栄": "榮",
+        "検": "檢",
+        "楼": "樓",
+        "様": "樣",
+        "権": "權",
+        "歓": "歡",
+        "歳": "歲",
+        "残": "殘",
+        "殴": "毆",
+        "殻": "殼",
+        "浅": "淺",
+        "浄": "淨",
+        "浜": "濱",
+        "渋": "澀",
+        "渓": "溪",
+        "満": "滿",
+        "滞": "滯",
+        "滝": "瀧",
+        "潜": "潛",
+        "瀬": "瀨",
+        "点": "點",
+        "焼": "燒",
+        "営": "營",
+        "犠": "犧",
+        "独": "獨",
+        "狭": "狹",
+        "猟": "獵",
+        "献": "獻",
+        "画": "畫",
+        "畳": "疊",
+        "県": "縣",
+        "砕": "碎",
+        "礼": "禮",
+        "称": "稱",
+        "稲": "稻",
+        "穂": "穗",
+        "穏": "穩",
+        "粋": "粹",
+        "糸": "絲",
+        "経": "經",
+        "継": "繼",
+        "総": "總",
+        "緑": "綠",
+        "縁": "緣",
+        "縄": "繩",
+        "縦": "縱",
+        "繊": "纖",
+        "缶": "罐",
+        "聴": "聽",
+        "脳": "腦",
+        "臓": "臟",
+        "舗": "舖",
+        "艶": "豔",
+        "茎": "莖",
+        "荘": "莊",
+        "蛍": "螢",
+        "蛮": "蠻",
+        "装": "裝",
+        "裏": "裡",
+        "覚": "覺",
+        "覧": "覽",
+        "観": "觀",
+        "訳": "譯",
+        "証": "證",
+        "豊": "豐",
+        "賛": "贊",
+        "辞": "辭",
+        "郷": "鄉",
+        "醸": "釀",
+        "鉱": "礦",
+        "鋭": "銳",
+        "鋳": "鑄",
+        "錬": "鍊",
+        "関": "關",
+        "陥": "陷",
+        "険": "險",
+        "隠": "隱",
+        "雑": "雜",
+        "霊": "靈",
+        "静": "靜",
+        "頼": "賴",
+        "顕": "顯",
+        "髄": "髓",
+        "鶏": "雞",
+        "麦": "麥",
+        "麺": "麵",
+        "亀": "龜",
+    }
+)
 
 
 def normalize_unicode(text: str) -> str:
@@ -398,12 +590,17 @@ def _yandex_rank_decay(rank: int) -> float:
     return 0.0
 
 
+def normalize_jp_kanji(text: str) -> str:
+    """Convert Japanese shinjitai kanji to traditional forms before SC/TC normalization."""
+    return (text or "").translate(JP_SHINJITAI_TO_TRAD)
+
+
 def to_simplified(text: str) -> str:
-    return convert(normalize_unicode(text), "zh-cn")
+    return convert(normalize_jp_kanji(normalize_unicode(text)), "zh-cn")
 
 
 def to_traditional(text: str) -> str:
-    return convert(normalize_unicode(text), "zh-tw")
+    return convert(normalize_jp_kanji(normalize_unicode(text)), "zh-tw")
 
 
 def _engine_base_weight(hit: UpstreamHit) -> float:
@@ -452,6 +649,7 @@ def extract_clues_from_hits(hits: Iterable[UpstreamHit], max_auto_queries: int =
     """
     hits_list = list(hits)
     clue_map: dict[str, ExtractedClue] = {}
+    norm_engines: dict[str, set[str]] = defaultdict(set)
 
     # Track Yandex segment consensus across distinct domains weighted by rank decay
     yandex_domain_best: dict[str, dict[str, float]] = defaultdict(dict)
@@ -503,6 +701,10 @@ def extract_clues_from_hits(hits: Iterable[UpstreamHit], max_auto_queries: int =
             return
         if q.lower() in GENERIC_BLACKLIST_PHRASES:
             return
+        if weight >= 0.72 and kind not in ("title_tw", "title_cn") and source_engine:
+            nk = to_simplified(q).casefold()
+            if nk:
+                norm_engines[nk].add(source_engine)
         key = q.casefold()
         existing = clue_map.get(key)
         if existing is None or weight > existing.weight:
@@ -559,7 +761,8 @@ def extract_clues_from_hits(hits: Iterable[UpstreamHit], max_auto_queries: int =
             continue
         base_w = _engine_base_weight(hit)
         raw_t = (hit.title or "").strip()
-        if raw_t and not _is_broken_fragment(raw_t):
+        author_norm = (hit.author or "").strip().casefold()
+        if raw_t and not _is_broken_fragment(raw_t) and raw_t.casefold() != author_norm:
             label = "OCR 标题识别" if (hit.similarity or 0) >= 88 else "OCR 画面台词"
             _add_clue(raw_t, "title", base_w, "ocr", label)
             if CJK_RE.search(raw_t) and " " not in raw_t:
@@ -679,6 +882,8 @@ def extract_clues_from_hits(hits: Iterable[UpstreamHit], max_auto_queries: int =
         )
 
         for idx, t in enumerate(clean_titles):
+            if hit.author and t.casefold() == hit.author.strip().casefold() and not hit.title_jp:
+                continue
             title_w = base_w * (1.0 if idx == 0 else 0.92)
             if CJK_RE.search(t) or JAPANESE_KANA_RE.search(t):
                 title_w *= 1.08
@@ -696,6 +901,15 @@ def extract_clues_from_hits(hits: Iterable[UpstreamHit], max_auto_queries: int =
             if len(sub_split) > 1 and len(sub_split[0].strip()) >= 4:
                 _add_clue(sub_split[0].strip(), "title", title_w * 0.92, hit.engine, "主标题片段")
 
+        # Extract DLsite RJ work codes from URLs or title text
+        rj_seen: set[str] = set()
+        for src_text in [hit.url, *hit.ext_urls, *raw_candidates]:
+            for rj in DLSITE_RJ_RE.findall(src_text or ""):
+                rj_up = rj.upper()
+                if rj_up not in rj_seen:
+                    rj_seen.add(rj_up)
+                    _add_clue(rj_up, "title", base_w * 0.92, hit.engine, "DLsite 作品号")
+
         has_cjk_author = any(CJK_RE.search(a) or JAPANESE_KANA_RE.search(a) for a in parsed_authors)
         for p_author in parsed_authors:
             is_cjk_a = bool(CJK_RE.search(p_author) or JAPANESE_KANA_RE.search(p_author))
@@ -704,7 +918,7 @@ def extract_clues_from_hits(hits: Iterable[UpstreamHit], max_auto_queries: int =
 
         if parsed_authors and clean_titles:
             short_t = clean_titles[0]
-            if len(short_t) <= 24:
+            if len(short_t) <= 24 and short_t.casefold() != parsed_authors[0].casefold():
                 _add_clue(f"{parsed_authors[0]} {short_t}", "author_title", base_w * 0.86, hit.engine, "画师+书名")
 
         author_cf_set = {a.casefold() for a in parsed_authors}
@@ -719,8 +933,55 @@ def extract_clues_from_hits(hits: Iterable[UpstreamHit], max_auto_queries: int =
             circle_w = base_w * (0.84 if is_exact_c else (0.65 if has_exact_circle else 0.72))
             _add_clue(p_circle, "circle", circle_w, hit.engine, "社团")
 
-        if hit.material and hit.material.lower() not in {"original", "オリジナル"}:
-            _add_clue(hit.material, "title", base_w * 0.55, hit.engine, "原作")
+        # Consume material / series_cn / characters for character-driven & doujin parody recall
+        mat_raw = normalize_unicode(hit.material or "").strip()
+        mat_clean = "" if (not mat_raw or mat_raw.lower() in {"original", "オリジナル", "unknown"} or _is_broken_fragment(mat_raw)) else mat_raw
+        series_cn_raw = normalize_unicode(str((hit.extra or {}).get("series_cn") or "")).strip()
+        series_cn_clean = (
+            ""
+            if (
+                not series_cn_raw
+                or series_cn_raw.lower() in {"original", "オリジナル", "unknown"}
+                or series_cn_raw.casefold() == mat_clean.casefold()
+                or _is_broken_fragment(series_cn_raw)
+            )
+            else series_cn_raw
+        )
+
+        if mat_clean:
+            _add_clue(mat_clean, "title", base_w * 0.72, hit.engine, "原作")
+        if series_cn_clean:
+            _add_clue(series_cn_clean, "title", base_w * 0.74, hit.engine, "中文原作")
+
+        char_names: list[str] = []
+        for part in re.split(r"[,，、/／]+", hit.characters or ""):
+            ch = normalize_unicode(part).strip(" -–—~·•()[]【】")
+            if (
+                ch
+                and len(ch) >= 2
+                and ch.lower() not in {"unknown", "original", "oc", "original character"}
+                and not _is_broken_fragment(ch)
+                and all(existing.casefold() != ch.casefold() for existing in char_names)
+            ):
+                char_names.append(ch)
+
+        for ch in char_names[:2]:
+            if mat_clean:
+                _add_clue(f"{mat_clean} {ch}", "title", base_w * 0.90, hit.engine, "原作+角色")
+            if series_cn_clean:
+                _add_clue(f"{series_cn_clean} {ch}", "title", base_w * 0.92, hit.engine, "中文原作+角色")
+            if not clean_titles or hit.engine in ("wd14", "animetrace", "saucenao", "vlm"):
+                _add_clue(ch, "title", base_w * 0.78, hit.engine, "角色名")
+
+    # Apply cross-engine consensus boost & backfill source_engines
+    for clue in clue_map.values():
+        nk = to_simplified(clue.query).casefold()
+        engines = sorted(norm_engines.get(nk) or ([clue.source_engine] if clue.source_engine else []))
+        clue.source_engines = engines
+        if len(engines) >= 3:
+            clue.weight = round(clue.weight * 1.22, 3)
+        elif len(engines) == 2:
+            clue.weight = round(clue.weight * 1.12, 3)
 
     sorted_clues = sorted(clue_map.values(), key=lambda c: (-c.weight, len(c.query)))
 

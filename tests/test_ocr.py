@@ -86,3 +86,28 @@ def test_search_ocr_tall_phone_screenshot_header_strip():
     assert res.status == "ok"
     assert res.elapsed_ms < 10000
     assert any("狄安娜" in h.title for h in res.hits)
+
+
+def test_ocr_extracts_latin_author_watermarks_without_ui_false_positives():
+    from app.jm.clue_extractor import extract_clues_from_hits
+
+    lines = [
+        ("@Amiyako_art", 0.91),
+        ("by Takashima", 0.88),
+        ("pixiv: user_01", 0.89),
+        ("@gmail.com", 0.92),
+        ("by unknown", 0.90),
+        ("Click settings", 0.93),
+    ]
+    hits = extract_ocr_clues_from_lines(lines)
+    authors = [h.author for h in hits if h.author]
+    assert "Amiyako_art" in authors
+    assert "Takashima" in authors
+    assert "user_01" in authors
+    assert all(bad not in authors for bad in ("gmail.com", "gmail", "unknown", "settings"))
+    assert all(h.similarity == 82.0 for h in hits if h.author in {"Amiyako_art", "Takashima", "user_01"})
+
+    _, clues = extract_clues_from_hits(hits)
+    clue_kinds = {c.query: c.kind for c in clues}
+    assert clue_kinds.get("Amiyako_art") == "author"
+    assert clue_kinds.get("Takashima") == "author"

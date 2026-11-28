@@ -16,6 +16,7 @@ from app.jm.client import ensure_ascii_ca_bundle
 
 EH_URL_RE = re.compile(r"(?:e-hentai|exhentai)\.org/g/(\d+)/([0-9a-f]{8,16})", re.I)
 NH_URL_RE = re.compile(r"https?://(?:www\.)?nhentai\.(?:net|to|xxx)/g/(\d+)", re.I)
+DLSITE_CODE_RE = re.compile(r"\b([RVB]J\d{6,8})\b", re.I)
 CJK_OR_KANA_RE = re.compile(r"[\u3040-\u30ff\u4e00-\u9fff]")
 
 LATIN_NOISE_RE = re.compile(
@@ -26,6 +27,51 @@ LATIN_NOISE_RE = re.compile(
     r"hentaipaw|hentaiera|hentaifox|hentairead|hentai2read|tsumino|pururin|simplyhentai|ero-cluster|asmhentai|9hentai|3hentai|hentainexus)\b",
     re.I,
 )
+
+
+def parse_dlsite_product_item(item: dict[str, Any], code: str = "") -> UpstreamHit | None:
+    """Convert a DLsite product.json entry into a normalized Japanese UpstreamHit."""
+    if not isinstance(item, dict):
+        return None
+    work_name = str(item.get("work_name") or "").strip()
+    if not work_name:
+        return None
+    workno = str(item.get("workno") or code or "").strip().upper()
+    circle = str(item.get("maker_name") or "").strip()
+
+    author = ""
+    creaters = item.get("creaters")
+    if isinstance(creaters, dict):
+        illust = creaters.get("illust")
+        if isinstance(illust, list):
+            for entry in illust:
+                name = str(entry.get("name") or "").strip() if isinstance(entry, dict) else str(entry or "").strip()
+                if name:
+                    author = name
+                    break
+
+    tags: list[str] = []
+    if isinstance(item.get("genres"), list):
+        for g in item["genres"]:
+            if isinstance(g, dict):
+                gname = str(g.get("name") or "").strip()
+                if gname and gname not in tags:
+                    tags.append(gname)
+
+    url = f"https://www.dlsite.com/maniax/work/=/product_id/{workno}.html" if workno else ""
+    return UpstreamHit(
+        engine="ehentai",
+        title=work_name,
+        title_jp=work_name,
+        author=author,
+        circle=circle,
+        similarity=91.0,
+        url=url,
+        ext_urls=[url] if url else [],
+        source_site="跨站元数据还原 (DLsite)",
+        tags=tags[:10],
+        extra={"dlsite_code": workno},
+    )
 
 
 def parse_eh_gdata_item(meta: dict[str, Any]) -> UpstreamHit | None:
@@ -139,9 +185,12 @@ async def resolve_cross_site_metadata(hits: list[UpstreamHit], cfg: AppConfig) -
             romaji_queries: list[str] = []
             seen_rq: set[str] = set()
             for h in hits:
-                if h.engine in ("ocr", "ehentai", "saucenao"):
+                if h.engine in ("ocr", "ehentai"):
                     continue
-                for raw_cand in (h.title, h.title_jp):
+                if h.engine == "saucenao" and h.title_jp and CJK_OR_KANA_RE.search(h.title_jp):
+                    continue
+                eng_extra = str((h.extra or {}).get("eng_name") or "").strip()
+                for raw_cand in (h.title, h.title_jp, eng_extra):
                     q = _clean_latin_search_query(raw_cand)
                     if q and q.casefold() not in seen_rq:
                         seen_rq.add(q.casefold())
@@ -237,6 +286,36 @@ async def resolve_cross_site_metadata(hits: list[UpstreamHit], cfg: AppConfig) -
                                         source_site=f"跨站日文原名还原 ({host})",
                                     )
                                 )
+                except Exception:
+                    pass
+
+            # 4. Direct DLsite RJ/VJ/BJ code lookup (up to 2 codes)
+            dlsite_codes: list[str] = []
+            for h in hits:
+                for src in [h.url, *h.ext_urls, h.title, h.title_jp]:
+                    for code in DLSITE_CODE_RE.findall(src or ""):
+                        up_code = code.upper()
+                        if up_code not in dlsite_codes:
+                            dlsite_codes.append(up_code)
+                        if len(dlsite_codes) >= 2:
+                            break
+                    if len(dlsite_codes) >= 2:
+                        break
+                if len(dlsite_codes) >= 2:
+                    break
+
+            for dl_code in dlsite_codes:
+                try:
+                    rd = await session.get(
+                        "https://www.dlsite.com/maniax/api/=/product.json",
+                        params={"workno": dl_code},
+                    )
+                    if rd.status_code == 200:
+                        items = rd.json()
+                        if isinstance(items, list) and items:
+                            dl_hit = parse_dlsite_product_item(items[0], dl_code)
+                            if dl_hit:
+                                _push_hit(dl_hit)
                 except Exception:
                     pass
 

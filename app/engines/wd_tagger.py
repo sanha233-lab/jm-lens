@@ -422,9 +422,10 @@ def _pick_cjk_name_from_wiki(other_names: list[str]) -> str:
             cjk_names.append(s)
     if not cjk_names:
         return ""
-    # Prefer kanji/katakana short canonical names over hiragana readings when multiple exist
+    # Prefer 2..8 char kanji/katakana full names over 1-char fragments when available
     with_kanji = [n for n in cjk_names if re.search(r"[\u4e00-\u9fffァ-ヶー]", n)]
-    pool = with_kanji or cjk_names
+    full_len = [n for n in with_kanji if 2 <= len(n) <= 8]
+    pool = full_len or with_kanji or cjk_names
     pool.sort(key=len)
     return pool[0]
 
@@ -518,7 +519,8 @@ async def search_wd14(image_bytes: bytes, cfg: AppConfig) -> EngineResult:
             seen_queries: set[str] = set()
             for (raw_tag, prob), (char_name, series_jp) in zip(char_preds[:3], resolved):
                 _, _, series_cn = parse_danbooru_character_tag(raw_tag)
-                combo = f"{series_jp} {char_name}".strip() if (series_jp and char_name) else char_name
+                active_series = series_jp or series_cn
+                combo = f"{active_series} {char_name}".strip() if (active_series and char_name) else char_name
                 if not combo or combo.casefold() in seen_queries:
                     continue
                 seen_queries.add(combo.casefold())

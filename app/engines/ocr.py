@@ -142,6 +142,68 @@ FILLER_PHRASES = (
 )
 
 PARTICLE_SPLIT_RE = re.compile(r"[！？，。…—～：:\s\[\]()【】]+|(?:的|了|嗎|吗|呢|啊|哦|吧|在|跟|與|与|和)(?=[\u4e00-\u9fff\u3040-\u30ff])")
+LATIN_AUTHOR_WM_RE = re.compile(
+    r"(?:@|(?:by|artist|illust|pixiv|twitter)\s*[:：]?\s*)([A-Za-z][A-Za-z0-9_.-]{2,20})\b",
+    re.I,
+)
+LATIN_AUTHOR_BLACKLIST = frozenset(
+    {
+        "gmail",
+        "yahoo",
+        "outlook",
+        "hotmail",
+        "protonmail",
+        "twitter",
+        "pixiv",
+        "fanbox",
+        "fantia",
+        "patreon",
+        "dlsite",
+        "fanza",
+        "google",
+        "bing",
+        "baidu",
+        "yandex",
+        "e-hentai",
+        "exhentai",
+        "nhentai",
+        "jmcomic",
+        "18comic",
+        "com",
+        "net",
+        "org",
+        "http",
+        "https",
+        "www",
+        "unknown",
+        "anonymous",
+        "original",
+        "cover",
+        "page",
+        "pages",
+        "chapter",
+        "english",
+        "chinese",
+        "japanese",
+        "translated",
+        "illustration",
+        "illustrator",
+        "artwork",
+        "manga",
+        "comic",
+        "doujin",
+        "doujinshi",
+        "sample",
+        "setting",
+        "settings",
+        "next",
+        "prev",
+        "share",
+        "download",
+        "login",
+    }
+)
+LATIN_TLD_RE = re.compile(r"\.(?:com|net|org|jp|cn|tw|me|io|cc|tv|moe|xyz|info|biz|co)$", re.I)
 
 
 def _get_ocr_engine() -> Any:
@@ -210,6 +272,7 @@ def extract_ocr_clues_from_lines(lines: list[tuple[str, float]]) -> list[Upstrea
     """Convert raw (text, confidence) OCR lines into normalized UpstreamHit clues."""
     hits: list[UpstreamHit] = []
     seen_titles: set[str] = set()
+    seen_authors: set[str] = set()
     cleaned_lines: list[str] = []
     raw_dialogue_entities: list[str] = []
 
@@ -221,6 +284,29 @@ def extract_ocr_clues_from_lines(lines: list[tuple[str, float]]) -> list[Upstrea
         if len(line) < 2 or UI_BOILERPLATE_RE.search(line):
             continue
         cleaned_lines.append(line)
+
+        for raw_handle in LATIN_AUTHOR_WM_RE.findall(raw_norm):
+            handle = raw_handle.strip("._-")
+            h_low = handle.casefold()
+            if (
+                len(handle) >= 3
+                and not handle.isdigit()
+                and h_low not in LATIN_AUTHOR_BLACKLIST
+                and not LATIN_TLD_RE.search(handle)
+                and h_low not in seen_authors
+            ):
+                seen_authors.add(h_low)
+                seen_titles.add(h_low)
+                hits.append(
+                    UpstreamHit(
+                        engine="ocr",
+                        title=handle,
+                        author=handle,
+                        similarity=82.0,
+                        source_site="OCR 署名/水印识别",
+                        extra={"raw_text": raw_norm, "confidence": round(conf, 3)},
+                    )
+                )
 
         # Tier 1: Header / Title / Bracketed Author lines
         has_brackets = ("[" in raw_norm and "]" in raw_norm) or ("【" in raw_norm and "】" in raw_norm)

@@ -62,6 +62,7 @@ class ExtractedClue(BaseModel):
     kind: ClueKind = "title"
     weight: float = 1.0
     source_engine: str = ""
+    source_engines: list[str] = Field(default_factory=list)
     label: str = ""
 
 

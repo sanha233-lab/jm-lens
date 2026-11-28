@@ -7,6 +7,8 @@ from app.jm.clue_extractor import (
     extract_clues_from_hits,
     split_dual_titles,
     strip_doujin_brackets,
+    to_simplified,
+    to_traditional,
 )
 
 
@@ -294,6 +296,51 @@ def test_ehentai_jp_author_parody_strip_and_colon_circle():
     assert "HIGH:LAND" in all_txt
     assert weight_by_q["高嶋しょあ"] > weight_by_q["takashima shoa"]
     assert weight_by_q["HIGH:LAND"] > weight_by_q["high land"]
+
+
+def test_jp_shinjitai_normalization_and_cross_engine_consensus():
+    assert to_simplified("夜桜の悪魔剣士") == "夜樱の恶魔剑士"
+    assert to_traditional("夜桜の悪魔剣士") == "夜櫻の惡魔劍士"
+
+    hits = [
+        UpstreamHit(engine="yandex", title="夜桜の悪魔剣士", url="https://site1.example/1"),
+        UpstreamHit(engine="ehentai", title="夜櫻の惡魔劍士", similarity=92.0),
+        UpstreamHit(engine="bing", title="夜桜の悪魔剣士", similarity=80.0),
+        UpstreamHit(engine="vlm", title="单一引擎幻觉标题", similarity=90.0),
+    ]
+    auto_q, all_c = extract_clues_from_hits(hits, max_auto_queries=8)
+    by_q = {c.query: c for c in all_c}
+
+    consensus_clue = by_q["夜櫻の惡魔劍士"]
+    assert set(consensus_clue.source_engines) == {"bing", "ehentai", "yandex"}
+    assert consensus_clue.weight > by_q["单一引擎幻觉标题"].weight
+    assert auto_q[0].query == "夜櫻の惡魔劍士"
+
+
+def test_character_material_series_cn_and_dlsite_rj_extraction():
+    hits = [
+        UpstreamHit(
+            engine="wd14",
+            title="ブルーアーカイブ ホシノ",
+            characters="ホシノ",
+            material="ブルーアーカイブ",
+            similarity=78.0,
+            extra={"series_cn": "碧蓝档案"},
+        ),
+        UpstreamHit(
+            engine="google_lens",
+            title="Some English Wrapper [RJ01234567]",
+            url="https://www.dlsite.com/maniax/work/=/product_id/RJ01234567.html",
+            similarity=88.0,
+        ),
+    ]
+    _, all_c = extract_clues_from_hits(hits, max_auto_queries=10)
+    all_txt = [c.query for c in all_c]
+    assert "RJ01234567" in all_txt
+    assert "ブルーアーカイブ ホシノ" in all_txt
+    assert "碧蓝档案 ホシノ" in all_txt
+    assert "ホシノ" in all_txt
+
 
 
 
