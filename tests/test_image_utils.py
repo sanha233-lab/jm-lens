@@ -130,3 +130,30 @@ def test_auto_trim_strips_ios_viewer_bars_with_icons():
     assert len(subcrops) >= 2
     assert all(min(crop.size) >= 160 for _, crop in subcrops)
 
+
+def test_generate_panel_subcrops_splits_vertical_gutters_in_grid():
+    from app.image_utils import generate_panel_subcrops
+
+    # Construct a 2x2 manga grid (720x1000) with crisp horizontal & vertical gutters
+    page = Image.new("RGB", (720, 1000), (255, 255, 255))
+    draw = ImageDraw.Draw(page)
+    boxes = [
+        (20, 20, 330, 460),
+        (390, 20, 700, 460),
+        (20, 540, 330, 980),
+        (390, 540, 700, 980),
+    ]
+    for idx, (x0, y0, x1, y1) in enumerate(boxes):
+        draw.rectangle([x0, y0, x1, y1], fill=(242, 242, 242), outline=(20, 20, 20), width=4)
+        for step in range(20, 240, 24):
+            draw.line([(x0 + step, y0 + 20), (x1 - 20, y0 + step + 40)], fill=(30 + idx * 35, 40, 60), width=4)
+            draw.ellipse([x0 + 40, y0 + 80, x0 + 180, y0 + 220], outline=(10, 10, 10), width=3)
+
+    subcrops = generate_panel_subcrops(page, max_crops=3)
+    assert len(subcrops) == 3
+    for name, crop in subcrops:
+        assert name.startswith("panel_")
+        assert crop.width < 420
+        assert crop.height < 540
+        assert min(crop.size) >= 160
+

@@ -8,7 +8,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 import numpy as np
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageOps
 
 from app.config import AppConfig, ConfigManager
 from app.engines.models import EngineResult, JmCandidate, PageMatchInfo, UpstreamHit
@@ -289,3 +289,69 @@ def test_wave3_batch_verify_reorders_verified_candidate_to_top(tmp_path: Path):
     assert ranked[0].page_match.verified is True
     assert ranked[0].page_match.page_index == 2
     assert ranked[0].match_reasons[0].startswith("内页实锤")
+
+
+def test_rootsift_matches_horizontally_mirrored_panel_and_rejects_unrelated():
+    raw_page = _make_rich_comic_page(seed=77)
+    other_page = _make_rich_comic_page(seed=888)
+    crop = raw_page.crop((32, 32, 348, 488))
+    mirrored = ImageOps.mirror(crop)
+
+    qfeat = prepare_query_features(mirrored)
+    assert qfeat.flipped_descriptors is not None
+    ok_hit, inliers_hit, conf_hit = match_query_to_page(qfeat, raw_page)
+    ok_neg, inliers_neg, _ = match_query_to_page(qfeat, other_page)
+
+    assert ok_hit is True
+    assert inliers_hit >= 18
+    assert conf_hit >= 80.0
+    assert ok_neg is False
+    assert inliers_neg < 18
+
+
+def test_verify_candidates_soft_budget_protects_second_candidate(tmp_path: Path):
+    import asyncio
+    import time as time_mod
+    from app.jm.page_verifier import verify_candidates_pages
+
+    target_page = _make_rich_comic_page(seed=512)
+    wrong_page = _make_rich_comic_page(seed=613)
+    crop = target_page.crop((32, 32, 348, 488))
+
+    class SlowFirstJmClient:
+        async def get_album_chapters(self, album_id: str, cfg: AppConfig):
+            return [{"photo_id": album_id, "sort": "1", "title": "Main"}]
+
+        async def get_photo_images(self, photo_id: str, cfg: AppConfig):
+            if photo_id == "111111":
+                return [{"aid": photo_id, "p": i} for i in range(40)]
+            return [{"aid": photo_id, "p": 0}, {"aid": photo_id, "p": 1}]
+
+        async def fetch_page_image(self, image_detail, cfg: AppConfig):
+            if image_detail["aid"] == "111111":
+                await asyncio.sleep(0.45)
+                return wrong_page
+            if image_detail["p"] == 1:
+                return target_page
+            return wrong_page
+
+    c1 = JmCandidate(album_id="111111", title="慢速超大合集", score=89.0)
+    c2 = JmCandidate(album_id="222222", title="排第二的真本子", score=78.0)
+    cfg = AppConfig(page_verify_top_n=2, page_verify_budget_sec=15)
+
+    t0 = time_mod.monotonic()
+    ranked = asyncio.run(
+        verify_candidates_pages(
+            candidates=[c1, c2],
+            query_img=crop,
+            query_ocr_lines=[],
+            jm_client=SlowFirstJmClient(),  # type: ignore[arg-type]
+            cfg=cfg,
+            thumbs_dir=tmp_path / "thumbs",
+            job_id="softbudget",
+        )
+    )
+    elapsed = time_mod.monotonic() - t0
+    assert ranked[0].album_id == "222222"
+    assert ranked[0].page_match is not None and ranked[0].page_match.verified is True
+    assert elapsed < 13.0

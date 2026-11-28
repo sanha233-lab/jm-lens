@@ -336,6 +336,49 @@ def generate_panel_subcrops(img: Image.Image, max_crops: int = 3) -> list[tuple[
 
     candidates: list[tuple[str, Image.Image]] = []
     panel_boxes: list[tuple[float, int, Image.Image]] = []
+
+    def _split_vertical_band(b0: int, b1: int, py0: int, py1: int) -> bool:
+        """Split a wide horizontal band along an interior vertical gutter if present."""
+        if w < 360 or w / max(1, py1 - py0) < 1.15:
+            return False
+        x_start = int(sw * 0.25)
+        x_end = int(sw * 0.75)
+        best_run: tuple[int, int] | None = None
+        cur_start = 0
+        in_vg = False
+        for x in range(x_start, x_end):
+            col = small_gray.crop((x, b0, x + 1, b1))
+            st = ImageStat.Stat(col)
+            lo, hi = st.extrema[0]
+            if st.stddev[0] <= 8.0 and (hi - lo) <= 22:
+                if not in_vg:
+                    in_vg = True
+                    cur_start = x
+            else:
+                if in_vg and (x - cur_start) >= 4:
+                    if best_run is None or (x - cur_start) > (best_run[1] - best_run[0]):
+                        best_run = (cur_start, x)
+                in_vg = False
+        if in_vg and (x_end - cur_start) >= 4:
+            if best_run is None or (x_end - cur_start) > (best_run[1] - best_run[0]):
+                best_run = (cur_start, x_end)
+        if best_run is None:
+            return False
+
+        vx0 = max(0, int(round(best_run[0] / sw * w)))
+        vx1 = min(w, int(round(best_run[1] / sw * w)))
+        split_added = False
+        for x_l, x_r, sx_l, sx_r in ((0, vx0, 0, best_run[0]), (vx1, w, best_run[1], sw)):
+            if (x_r - x_l) < 180 or (py1 - py0) < 180 or sx_r <= sx_l:
+                continue
+            cell_std = ImageStat.Stat(small_gray.crop((sx_l, b0, sx_r, b1))).stddev[0]
+            if cell_std < 14.0:
+                continue
+            area_cell = ((b1 - b0) / sh) * ((sx_r - sx_l) / sw)
+            panel_boxes.append((cell_std * area_cell, py0, rgb.crop((x_l, py0, x_r, py1))))
+            split_added = True
+        return split_added
+
     for b0, b1 in bands:
         area_frac = (b1 - b0) / sh
         if area_frac < 0.14 or area_frac > 0.85:
@@ -347,11 +390,16 @@ def generate_panel_subcrops(img: Image.Image, max_crops: int = 3) -> list[tuple[
         band_std = ImageStat.Stat(small_gray.crop((0, b0, sw, b1))).stddev[0]
         if band_std < 14.0:
             continue
-        panel_boxes.append((band_std * area_frac, py0, rgb.crop((0, py0, w, py1))))
+        if not _split_vertical_band(b0, b1, py0, py1):
+            panel_boxes.append((band_std * area_frac, py0, rgb.crop((0, py0, w, py1))))
+
+    if len(panel_boxes) < 2 and w >= 360 and h >= 200:
+        _split_vertical_band(0, sh, 0, h)
 
     if len(panel_boxes) >= 2:
         panel_boxes.sort(key=lambda item: -item[0])
-        for idx, (_, _, crop_img) in enumerate(panel_boxes[:2], start=1):
+        take_n = max_crops if len(panel_boxes) >= 3 else 2
+        for idx, (_, _, crop_img) in enumerate(panel_boxes[:take_n], start=1):
             candidates.append((f"panel_{idx}", crop_img))
     elif h / max(1, w) >= 1.25:
         candidates.append(("upper_half", rgb.crop((0, 0, w, int(h * 0.55)))))

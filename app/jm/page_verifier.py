@@ -33,6 +33,8 @@ class QueryVisualFeatures:
     keypoints: Any
     descriptors: Any
     ocr_lines: list[str] = field(default_factory=list)
+    flipped_keypoints: Any = None
+    flipped_descriptors: Any = None
 
 
 @dataclass
@@ -68,14 +70,23 @@ def _to_gray_resized(img: Image.Image, max_side: int) -> np.ndarray:
     return np.asarray(gray, dtype=np.uint8)
 
 
+def _to_rootsift(des: np.ndarray) -> np.ndarray:
+    """Apply RootSIFT normalization (L1 normalize + sqrt) to float32 SIFT descriptors."""
+    if des is None or len(des) == 0:
+        return des
+    arr = des.astype(np.float32, copy=False)
+    l1 = arr.sum(axis=1, keepdims=True) + 1e-7
+    return np.sqrt(np.maximum(arr / l1, 0.0))
+
+
 def _extract_descriptors(gray: np.ndarray, force_method: str | None = None) -> tuple[str, Any, Any]:
     if force_method != "orb":
-        sift = cv2.SIFT_create(nfeatures=900)
+        sift = cv2.SIFT_create(nfeatures=1000)
         kp, des = sift.detectAndCompute(gray, None)
         if des is not None and len(kp) >= 12:
-            return "sift", kp, des
+            return "sift", kp, _to_rootsift(des)
         if force_method == "sift":
-            return "sift", kp, des
+            return "sift", kp, _to_rootsift(des) if des is not None else des
 
     orb = cv2.ORB_create(nfeatures=1200)
     kp, des = orb.detectAndCompute(gray, None)
@@ -86,9 +97,17 @@ def prepare_query_features(
     query_img: Image.Image,
     query_ocr_lines: list[str] | None = None,
 ) -> QueryVisualFeatures:
-    """Extract SIFT (with ORB fallback) descriptors once for the query image."""
+    """Extract RootSIFT (with ORB fallback) and horizontal-mirror descriptors for the query image."""
     gray = _to_gray_resized(query_img, max_side=960)
     method, kp, des = _extract_descriptors(gray)
+    flipped_kp: Any = None
+    flipped_des: Any = None
+    if method == "sift" and kp is not None and len(kp) >= 12:
+        flipped_gray = cv2.flip(gray, 1)
+        _, f_kp, f_des = _extract_descriptors(flipped_gray, force_method="sift")
+        if f_des is not None and f_kp is not None and len(f_kp) >= 12:
+            flipped_kp, flipped_des = f_kp, f_des
+
     clean_lines: list[str] = []
     for line in query_ocr_lines or []:
         s = to_simplified(str(line or "").strip())
@@ -102,6 +121,8 @@ def prepare_query_features(
         keypoints=kp,
         descriptors=des,
         ocr_lines=clean_lines[:10],
+        flipped_keypoints=flipped_kp,
+        flipped_descriptors=flipped_des,
     )
 
 
@@ -142,24 +163,24 @@ def _is_valid_homography(
     return True
 
 
-def match_query_to_page(
-    qfeat: QueryVisualFeatures,
-    page_img: Image.Image,
+def _match_des_pair(
+    q_kp: Any,
+    q_des: Any,
+    p_kp: Any,
+    p_des: Any,
+    src_w: int,
+    src_h: int,
+    pw: int,
+    ph: int,
+    method: str,
 ) -> tuple[bool, int, float]:
-    """Compare query descriptors against a single unscrambled comic page in memory."""
-    if qfeat.descriptors is None or len(qfeat.descriptors) < 8:
+    if q_des is None or len(q_des) < 8 or p_des is None or len(p_kp) < 10:
         return False, 0, 0.0
 
-    gray = _to_gray_resized(page_img, max_side=1080)
-    ph, pw = gray.shape[:2]
-    _, p_kp, p_des = _extract_descriptors(gray, force_method=qfeat.method)
-    if p_des is None or len(p_kp) < 10:
-        return False, 0, 0.0
-
-    norm = cv2.NORM_L2 if qfeat.method == "sift" else cv2.NORM_HAMMING
-    ratio_thresh = 0.72 if qfeat.method == "sift" else 0.75
+    norm = cv2.NORM_L2 if method == "sift" else cv2.NORM_HAMMING
+    ratio_thresh = 0.72 if method == "sift" else 0.75
     matcher = cv2.BFMatcher(norm)
-    pairs = matcher.knnMatch(qfeat.descriptors, p_des, k=2)
+    pairs = matcher.knnMatch(q_des, p_des, k=2)
 
     good = []
     for pair in pairs:
@@ -169,14 +190,14 @@ def match_query_to_page(
     if len(good) < 12:
         return False, 0, 0.0
 
-    src_pts = np.float32([qfeat.keypoints[m.queryIdx].pt for m in good]).reshape(-1, 1, 2)
+    src_pts = np.float32([q_kp[m.queryIdx].pt for m in good]).reshape(-1, 1, 2)
     dst_pts = np.float32([p_kp[m.trainIdx].pt for m in good]).reshape(-1, 1, 2)
     H, mask = cv2.findHomography(src_pts, dst_pts, cv2.RANSAC, 5.0)
     if H is None or mask is None:
         return False, 0, 0.0
 
     inliers = int(mask.ravel().sum())
-    if not _is_valid_homography(H, qfeat.width, qfeat.height, pw, ph):
+    if not _is_valid_homography(H, src_w, src_h, pw, ph):
         return False, 0, 0.0
 
     inlier_ratio = inliers / float(len(good))
@@ -184,6 +205,48 @@ def match_query_to_page(
     conf = min(99.5, round(72.0 + inliers * 0.7 + inlier_ratio * 12.0, 1)) if verified else min(
         68.0, round(inliers * 3.0, 1)
     )
+    return verified, inliers, conf
+
+
+def match_query_to_page(
+    qfeat: QueryVisualFeatures,
+    page_img: Image.Image,
+) -> tuple[bool, int, float]:
+    """Compare query descriptors (plus horizontal mirror fallback) against a single comic page in memory."""
+    if qfeat.descriptors is None or len(qfeat.descriptors) < 8:
+        return False, 0, 0.0
+
+    gray = _to_gray_resized(page_img, max_side=1080)
+    ph, pw = gray.shape[:2]
+    _, p_kp, p_des = _extract_descriptors(gray, force_method=qfeat.method)
+    if p_des is None or len(p_kp) < 10:
+        return False, 0, 0.0
+
+    verified, inliers, conf = _match_des_pair(
+        qfeat.keypoints,
+        qfeat.descriptors,
+        p_kp,
+        p_des,
+        qfeat.width,
+        qfeat.height,
+        pw,
+        ph,
+        qfeat.method,
+    )
+    if not verified and qfeat.flipped_descriptors is not None and qfeat.flipped_keypoints is not None:
+        f_ver, f_inl, f_conf = _match_des_pair(
+            qfeat.flipped_keypoints,
+            qfeat.flipped_descriptors,
+            p_kp,
+            p_des,
+            qfeat.width,
+            qfeat.height,
+            pw,
+            ph,
+            qfeat.method,
+        )
+        if f_ver or f_inl > inliers or (f_inl == inliers and f_conf > conf):
+            return f_ver, f_inl, f_conf
     return verified, inliers, conf
 
 
@@ -375,40 +438,76 @@ async def verify_single_album(
         return PageMatchInfo(verified=False, method="none", total_pages=total_pages, scanned_pages=len(seen)), pages
 
     near_misses: list[_NearMiss] = []
+    ocr_fallback_misses: list[_NearMiss] = []
     short_samples: list[_NearMiss] = []
     batch_size = 4
+    sift_sem = asyncio.Semaphore(3)
+    next_fetch_task: asyncio.Task[list[Any]] | None = None
 
     def _deadline_expired() -> bool:
         return deadline is not None and time.monotonic() > deadline
 
+    async def _fetch_batch(batch_indices: list[int]) -> list[Any]:
+        return await asyncio.gather(
+            *[
+                asyncio.wait_for(jm_client.fetch_page_image(pages[idx][2], cfg), timeout=9.0)
+                for idx in batch_indices
+            ],
+            return_exceptions=True,
+        )
+
+    async def _match_one(idx: int, page_res: Any) -> tuple[int, Any, bool, int, float]:
+        if not isinstance(page_res, Image.Image):
+            return idx, page_res, False, 0, 0.0
+        async with sift_sem:
+            try:
+                ver, inl, conf = await asyncio.wait_for(
+                    asyncio.to_thread(match_query_to_page, qfeat, page_res),
+                    timeout=12.0,
+                )
+                return idx, page_res, ver, inl, conf
+            except Exception:
+                return idx, page_res, False, 0, 0.0
+
+    async def _cancel_prefetch() -> None:
+        nonlocal next_fetch_task
+        if next_fetch_task is not None:
+            if not next_fetch_task.done():
+                next_fetch_task.cancel()
+            try:
+                await next_fetch_task
+            except (asyncio.CancelledError, Exception):
+                pass
+            next_fetch_task = None
+
+    batches = [target_indices[i : i + batch_size] for i in range(0, len(target_indices), batch_size)]
+
     try:
-        for start_i in range(0, len(target_indices), batch_size):
-            if _deadline_expired():
+        if batches and not _deadline_expired():
+            next_fetch_task = asyncio.create_task(_fetch_batch(batches[0]))
+
+        for bi, batch in enumerate(batches):
+            if _deadline_expired() or next_fetch_task is None:
                 break
-            batch = target_indices[start_i : start_i + batch_size]
-            fetched = await asyncio.gather(
-                *[
-                    asyncio.wait_for(jm_client.fetch_page_image(pages[idx][2], cfg), timeout=9.0)
-                    for idx in batch
-                ],
-                return_exceptions=True,
+            fetched = await next_fetch_task
+            next_fetch_task = None
+
+            if bi + 1 < len(batches) and not _deadline_expired():
+                next_fetch_task = asyncio.create_task(_fetch_batch(batches[bi + 1]))
+
+            match_results = await asyncio.gather(
+                *[_match_one(idx, page_res) for idx, page_res in zip(batch, fetched)]
             )
 
-            for idx, page_res in zip(batch, fetched):
+            for idx, page_res, verified, inliers, conf in match_results:
                 seen.add(idx)
                 if not isinstance(page_res, Image.Image):
                     continue
                 ch_id, ch_title, _ = pages[idx]
                 page_no = idx + 1
-                try:
-                    verified, inliers, conf = await asyncio.wait_for(
-                        asyncio.to_thread(match_query_to_page, qfeat, page_res),
-                        timeout=12.0,
-                    )
-                except Exception:
-                    verified, inliers, conf = False, 0, 0.0
 
                 if verified:
+                    await _cancel_prefetch()
                     thumb_url = await asyncio.wait_for(
                         asyncio.to_thread(_save_match_thumbnail, page_res, thumbs_dir, job_id, album_id, page_no),
                         timeout=8.0,
@@ -434,14 +533,20 @@ async def verify_single_album(
                     near_misses.append(_NearMiss(inliers, page_no, ch_id, ch_title, page_res))
                     near_misses.sort(key=lambda item: -item.inliers)
                     near_misses = near_misses[:2]
+                elif qfeat.ocr_lines and inliers >= 5:
+                    ocr_fallback_misses.append(_NearMiss(inliers, page_no, ch_id, ch_title, page_res))
+                    ocr_fallback_misses.sort(key=lambda item: -item.inliers)
+                    ocr_fallback_misses = ocr_fallback_misses[:2]
                 elif qfeat.ocr_lines and len(pages) <= 8 and len(short_samples) < 3:
                     short_samples.append(_NearMiss(inliers, page_no, ch_id, ch_title, page_res))
 
             if on_progress:
                 await on_progress(len(seen), total_pages, "scanning")
 
+        await _cancel_prefetch()
+
         # OCR dialogue fallback (only while within budget)
-        ocr_pool = near_misses or (short_samples if len(pages) <= 8 else [])
+        ocr_pool = near_misses or ocr_fallback_misses or (short_samples if len(pages) <= 8 else [])
         if qfeat.ocr_lines and ocr_pool and not _deadline_expired():
             for cand_page in ocr_pool:
                 if _deadline_expired():
@@ -503,7 +608,7 @@ async def verify_single_album(
                     pages,
                 )
 
-        best_inl = near_misses[0].inliers if near_misses else 0
+        best_inl = near_misses[0].inliers if near_misses else (ocr_fallback_misses[0].inliers if ocr_fallback_misses else 0)
         return (
             PageMatchInfo(
                 verified=False,
@@ -516,7 +621,9 @@ async def verify_single_album(
             pages,
         )
     finally:
+        await _cancel_prefetch()
         near_misses.clear()
+        ocr_fallback_misses.clear()
         short_samples.clear()
 
 
@@ -549,7 +656,7 @@ async def verify_candidates_pages(
     pages_cache: dict[str, list[tuple[str, str, Any]]] = {}
     visual_hits = 0
 
-    async def _verify_one(cand: JmCandidate, pass_num: int) -> PageMatchInfo:
+    async def _verify_one(cand: JmCandidate, pass_num: int, step_deadline: float | None = None) -> PageMatchInfo:
         aid = cand.album_id
         scanned = scanned_map.setdefault(aid, set())
 
@@ -568,7 +675,7 @@ async def verify_candidates_pages(
             mode="auto",
             pass_num=pass_num,
             scanned_indices=scanned,
-            deadline=deadline,
+            deadline=step_deadline if step_deadline is not None else deadline,
             cached_pages=pages_cache.get(aid),
             on_progress=_prog,
         )
@@ -586,11 +693,16 @@ async def verify_candidates_pages(
             )
         return info
 
-    # Pass 1 across Top-N unique candidates
+    # Pass 1 across Top-N unique candidates with fair soft per-candidate time caps
     for idx, cand in enumerate(targets):
-        if time.monotonic() > deadline:
+        now = time.monotonic()
+        if now > deadline:
             break
-        info = await _verify_one(cand, pass_num=1)
+        remaining = max(0.0, deadline - now)
+        rem_count = max(1, len(targets) - idx)
+        cand_budget = max(7.0, remaining / rem_count)
+        cand_deadline = min(deadline, now + cand_budget)
+        info = await _verify_one(cand, pass_num=1, step_deadline=cand_deadline)
         if info.verified and info.method == "visual":
             visual_hits += 1
             has_close_tie = idx + 1 < len(targets) and targets[idx + 1].score >= 80.0
