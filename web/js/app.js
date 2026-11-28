@@ -1,4 +1,4 @@
-/* Main frontend controller for JM Lens */
+/* Main frontend controller for JM Lens (v4.0 Gallery Overhaul) */
 
 const ENGINE_LABELS = {
   yandex: "Yandex",
@@ -48,6 +48,7 @@ const state = {
   verifyingIds: new Set(),
   prevScores: new Map(),
   lastHeroSource: null,
+  workspaceOpen: false,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -60,24 +61,47 @@ function prefersReducedMotion() {
 
 function runWithViewTransition(fn) {
   if (typeof document.startViewTransition === "function" && !prefersReducedMotion()) {
-    document.startViewTransition(fn);
+    try {
+      const vt = document.startViewTransition(fn);
+      vt.ready.catch(() => {});
+      vt.finished.catch(() => {});
+    } catch (_) {
+      fn();
+    }
   } else {
     fn();
   }
 }
 
-const THEME_ORDER = ["studio", "light", "dark"];
-const THEME_LABELS = { studio: "光学", light: "纸本", dark: "暗房" };
+const THEME_ORDER = ["light", "dark"];
 
 function applyTheme(theme) {
-  const clean = THEME_ORDER.includes(theme) ? theme : "studio";
+  const clean = THEME_ORDER.includes(theme) ? theme : "light";
   document.documentElement.dataset.theme = clean;
   try {
     localStorage.setItem("jm_lens_theme", clean);
   } catch (_) {}
-  const lbl = $("themeToggleLabel");
-  if (lbl) lbl.textContent = THEME_LABELS[clean] || "光学";
+  const sun = $("themeIconSun");
+  const moon = $("themeIconMoon");
+  const btn = $("themeToggleBtn");
+  if (sun) sun.classList.toggle("hidden", clean === "dark");
+  if (moon) moon.classList.toggle("hidden", clean === "light");
+  if (btn) {
+    btn.title = clean === "dark" ? "切换为纸本浅色画廊" : "切换为暗房深色主题";
+  }
   if (cropper) cropper.render();
+}
+
+function applyCoverScale(val) {
+  const clamped = Math.max(165, Math.min(285, Number(val) || 200));
+  document.querySelectorAll(".gallery-stage, .subview-shell").forEach((el) => {
+    el.style.setProperty("--card-min", `${clamped}px`);
+  });
+  const slider = $("coverScaleSlider");
+  if (slider) slider.value = String(clamped);
+  try {
+    localStorage.setItem("jm_lens_card_scale", String(clamped));
+  } catch (_) {}
 }
 
 function setScanningVisual(active) {
@@ -85,6 +109,8 @@ function setScanningVisual(active) {
   if (wrap) wrap.classList.toggle("is-scanning", Boolean(active));
   const btn = $("startSearchBtn");
   if (btn) btn.classList.toggle("is-busy", Boolean(active));
+  const dot = $("engineStatusDot");
+  if (dot) dot.classList.toggle("is-busy", Boolean(active));
 }
 
 function showToast(message, kind = "info") {
@@ -130,6 +156,84 @@ function formatRelativeTime(iso) {
   }
 }
 
+function formatCompactTime(iso) {
+  if (!iso) return "";
+  try {
+    const dt = new Date(iso);
+    const now = new Date();
+    const sameDay =
+      dt.getFullYear() === now.getFullYear() &&
+      dt.getMonth() === now.getMonth() &&
+      dt.getDate() === now.getDate();
+    if (sameDay) {
+      return dt.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
+    }
+    return dt.toLocaleDateString("zh-CN", { month: "2-digit", day: "2-digit" });
+  } catch (_) {
+    return iso;
+  }
+}
+
+/* ---------------- Landing / Workspace Transitions ---------------- */
+
+function enterWorkspaceMode({ mode = "cropper", thumbUrl = "" } = {}) {
+  state.workspaceOpen = true;
+  $("searchLanding").classList.add("hidden");
+  $("searchWorkspace").classList.remove("hidden");
+
+  const isCropper = mode === "cropper";
+  $("cropperStage").classList.toggle("hidden", !isCropper);
+  $("specimenThumbStage").classList.toggle("hidden", isCropper);
+
+  if (isCropper) {
+    requestAnimationFrame(() => {
+      if (cropper) cropper.render();
+    });
+  } else {
+    $("cropSizeBadge").textContent = "";
+    const thumbBox = $("specimenThumbBox");
+    const thumbImg = $("specimenThumbImg");
+    if (thumbUrl) {
+      thumbImg.src = thumbUrl;
+      thumbBox.classList.remove("hidden");
+    } else {
+      thumbImg.src = "";
+      thumbBox.classList.add("hidden");
+    }
+  }
+}
+
+function returnToLandingMode() {
+  if (state.searching) {
+    showToast("正在识图搜索中，请稍候");
+    return;
+  }
+  state.workspaceOpen = false;
+  state.selectedFile = null;
+  state.selectedImageUrl = null;
+  state.sourceLabel = "";
+  if (cropper) cropper.clear();
+  $("startSearchBtn").disabled = true;
+  $("cropSizeBadge").textContent = "";
+  $("statusIsland").classList.add("hidden");
+  $("searchWorkspace").classList.add("hidden");
+  $("searchLanding").classList.remove("hidden");
+}
+
+function toggleEnginePopover(forceState) {
+  const pop = $("enginePopover");
+  const btn = $("enginePopoverBtn");
+  if (!pop || !btn) return;
+  const open = typeof forceState === "boolean" ? forceState : !pop.classList.contains("is-open");
+  if (open) {
+    const rect = btn.getBoundingClientRect();
+    const rightOffset = Math.max(16, Math.round(window.innerWidth - rect.right));
+    pop.style.right = `${rightOffset}px`;
+  }
+  pop.classList.toggle("is-open", open);
+  btn.setAttribute("aria-expanded", String(open));
+}
+
 /* ---------------- Image Input & Cropper ---------------- */
 
 function loadBlobIntoCropper(blob, label) {
@@ -139,10 +243,10 @@ function loadBlobIntoCropper(blob, label) {
     state.selectedFile = blob;
     state.selectedImageUrl = null;
     state.sourceLabel = label || "本地图片";
-    $("emptyDropZone").classList.add("hidden");
-    $("cropperStage").classList.remove("hidden");
     $("startSearchBtn").disabled = false;
+    enterWorkspaceMode({ mode: "cropper" });
     cropper.setImage(img);
+    requestAnimationFrame(() => cropper.render());
     URL.revokeObjectURL(objUrl);
   };
   img.onerror = () => {
@@ -153,15 +257,17 @@ function loadBlobIntoCropper(blob, label) {
 }
 
 async function loadRemoteImageUrl(url) {
-  const clean = url.trim();
+  const clean = (url || "").trim();
   if (!clean) return;
   if (!/^https?:\/\//i.test(clean)) {
     showToast("请输入有效的 http:// 或 https:// 图片链接", "err");
     return;
   }
   const btn = $("loadUrlBtn");
-  btn.disabled = true;
-  btn.textContent = "载入中...";
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "载入中...";
+  }
   try {
     const resp = await fetch(`/api/proxy/image?url=${encodeURIComponent(clean)}`);
     if (!resp.ok) {
@@ -174,19 +280,11 @@ async function loadRemoteImageUrl(url) {
   } catch (err) {
     showToast(`图片链接载入失败: ${err.message}`, "err");
   } finally {
-    btn.disabled = false;
-    btn.textContent = "载入";
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "载入";
+    }
   }
-}
-
-function clearLoadedImage() {
-  state.selectedFile = null;
-  state.selectedImageUrl = null;
-  state.sourceLabel = "";
-  cropper.clear();
-  $("cropperStage").classList.add("hidden");
-  $("emptyDropZone").classList.remove("hidden");
-  $("startSearchBtn").disabled = true;
 }
 
 async function handleAutoTrim() {
@@ -212,33 +310,38 @@ async function handleAutoTrim() {
   }
 }
 
-/* ---------------- Search Pipeline & SSE ---------------- */
+/* ---------------- Search Pipeline & Engine Status ---------------- */
 
 function setStepperStage(stageName, text = "") {
-  const order = ["upstream", "clues", "jm", "deep", "verify"];
-  const pctMap = { upstream: "18%", clues: "36%", jm: "58%", deep: "78%", verify: "90%", complete: "100%" };
-  const idx = order.indexOf(stageName);
-  document.querySelectorAll("#pipelineStepper .step-item").forEach((el) => {
-    const step = el.dataset.step;
-    const sIdx = order.indexOf(step);
-    el.classList.remove("active", "done");
-    if (stageName === "complete") {
-      el.classList.add("done");
-    } else if (sIdx < idx) {
-      el.classList.add("done");
-    } else if (sIdx === idx) {
-      el.classList.add("active");
-    }
-  });
+  const pctMap = { upstream: "20%", clues: "38%", jm: "60%", deep: "80%", verify: "92%", complete: "100%" };
+  const island = $("statusIsland");
   const fill = $("stepperProgressFill");
+  const label = $("pipelineStatusText");
+
+  if (!text && !state.searching) {
+    island.classList.add("hidden");
+    return;
+  }
+
+  island.classList.remove("hidden");
+  island.classList.toggle("is-complete", stageName === "complete");
   if (fill) {
     fill.style.width = pctMap[stageName] || "0%";
     fill.classList.toggle("is-complete", stageName === "complete");
   }
-  $("pipelineStatusText").textContent = text;
+  if (label) {
+    label.textContent = text || "正在搜索...";
+  }
 }
 
 function renderEnginePillsStatus(running = false) {
+  const enabledKeys = Object.keys(ENGINE_LABELS).filter((k) => Boolean(state.activeEngines[k]));
+  const totalEnabled = enabledKeys.length;
+  let doneCount = 0;
+  let okCount = 0;
+  let errCount = 0;
+  let totalHits = 0;
+
   document.querySelectorAll("#enginePills .engine-pill").forEach((pill) => {
     const eng = pill.dataset.engine;
     const enabled = Boolean(state.activeEngines[eng]);
@@ -249,28 +352,58 @@ function renderEnginePillsStatus(running = false) {
 
     if (running && enabled && !res) {
       pill.classList.add("is-running");
-      meta.textContent = "检索中";
+      if (meta) meta.textContent = "检索中";
     } else if (res) {
+      if (enabled) doneCount++;
       if (res.status === "ok") {
-        meta.textContent = `${res.hits.length} 条`;
+        okCount++;
+        totalHits += res.hits.length;
+        if (meta) meta.textContent = `${res.hits.length} 条`;
       } else if (res.status === "empty") {
-        meta.textContent = "0 条";
+        okCount++;
+        if (meta) meta.textContent = "0 条";
+      } else if (res.status === "skipped") {
+        if (meta) meta.textContent = "未启用";
       } else if (res.status === "error") {
+        errCount++;
         pill.classList.add("is-error");
-        meta.textContent = "异常";
-      } else {
-        meta.textContent = "";
+        if (meta) meta.textContent = "异常";
+      } else if (meta) {
+        meta.textContent = enabled ? "待命" : "关闭";
       }
-    } else {
-      meta.textContent = "";
+    } else if (meta) {
+      meta.textContent = enabled ? "待命" : "关闭";
     }
   });
+
+  const topCount = $("engineCountLabel");
+  if (topCount) {
+    topCount.textContent = running ? `检索 ${doneCount}/${totalEnabled}` : `${totalEnabled} 引擎`;
+  }
+
+  const summaryDot = $("specimenSummaryDot");
+  if (summaryDot) {
+    summaryDot.classList.toggle("is-busy", running);
+  }
+
+  const summaryLabel = $("specimenSummaryLabel");
+  if (summaryLabel) {
+    const modeLabel = state.searchMode === "fast" ? "极速" : "深度 3 波";
+    if (running) {
+      summaryLabel.textContent = `${doneCount}/${totalEnabled} 完成 · ${totalHits} 条线索`;
+    } else if (Object.keys(state.engineResults).length > 0) {
+      const errPart = errCount > 0 ? ` · ${errCount} 异常` : "";
+      summaryLabel.textContent = `${okCount} 引擎完成${errPart} · ${totalHits} 线索`;
+    } else {
+      summaryLabel.textContent = `${totalEnabled} 引擎就绪 · ${modeLabel}`;
+    }
+  }
 }
 
 function showJmSkeleton(show) {
   $("jmSkeletonGrid").classList.toggle("hidden", !show);
   if (show && !$("jmSkeletonGrid").children.length) {
-    $("jmSkeletonGrid").innerHTML = Array.from({ length: 6 })
+    $("jmSkeletonGrid").innerHTML = Array.from({ length: 8 })
       .map(() => `<div class="skeleton-card"><div class="skeleton-shimmer"></div></div>`)
       .join("");
   }
@@ -283,8 +416,16 @@ function renderCluesChips(clues) {
     box.innerHTML = "";
     return;
   }
+  const seenNorm = new Set();
+  const deduped = [];
+  for (const c of clues) {
+    const norm = String(c.query || "").replace(/\s+/g, "").toLowerCase();
+    if (!norm || seenNorm.has(norm)) continue;
+    seenNorm.add(norm);
+    deduped.push(c);
+  }
   box.classList.remove("hidden");
-  box.innerHTML = clues
+  box.innerHTML = deduped
     .map(
       (c, idx) => `
       <button type="button" class="clue-chip" style="--chip-idx:${idx};" data-query="${escapeHtml(c.query)}" title="点击立即用此线索搜禁漫: ${escapeHtml(c.query)}">
@@ -320,9 +461,6 @@ function renderJmCandidates(candidates, opts = {}) {
     showJmSkeleton(false);
     grid.classList.add("hidden");
     empty.classList.remove("hidden");
-    empty.querySelector("h2").textContent = "暂未直接匹配到禁漫本子";
-    empty.querySelector("p").textContent =
-      "可以点击上方提取的画师/日文线索微调搜索，或切换到「外站原始结果」查看 Google Lens / Yandex / E-Hentai 原始标题后手动精简关键词。";
     return;
   }
 
@@ -346,7 +484,6 @@ function renderJmCandidates(candidates, opts = {}) {
   bindJmCardEvents(grid, state.jmCandidates);
 
   if (!prefersReducedMotion()) {
-    // 1. FLIP position animation on reordered cards
     if (firstRects.size > 0) {
       const moved = [];
       grid.querySelectorAll(".jm-card[data-album-id]").forEach((card) => {
@@ -372,7 +509,6 @@ function renderJmCandidates(candidates, opts = {}) {
       }
     }
 
-    // 2. Smooth score badge count-up for newly appeared or improved scores
     grid.querySelectorAll(".jm-card[data-album-id]").forEach((card) => {
       const aid = String(card.dataset.albumId);
       const badge = card.querySelector(".jm-score-badge");
@@ -386,7 +522,7 @@ function renderJmCandidates(candidates, opts = {}) {
           const t = Math.min(1, (now - startTs) / dur);
           const eased = 1 - Math.pow(1 - t, 3);
           const cur = Math.round(prevScore + (target - prevScore) * eased);
-          badge.textContent = `${cur}% 匹配`;
+          badge.textContent = `${cur}%`;
           if (t < 1) requestAnimationFrame(tick);
         };
         requestAnimationFrame(tick);
@@ -399,77 +535,83 @@ function renderJmCandidates(candidates, opts = {}) {
 function buildJmCardHtml(c, isFavView = false, cardIdx = 0, isNew = false) {
   const isFav = state.favoritesMap.has(String(c.album_id)) || Boolean(c.is_favorite);
   const score = Number(c.score || 0);
-  const scoreCls = score >= 78 ? "jm-score-high" : score >= 52 ? "jm-score-mid" : "jm-score-low";
   const copyVal = formatJmCopyValue(c.album_id);
-  const reasons = (c.match_reasons || []).slice(0, 2);
-  const tags = (c.tags || []).slice(0, 4);
+  const reasons = (c.match_reasons || []).slice(0, 3);
   const pm = c.page_match || null;
   const isVerified = Boolean(pm && pm.verified);
   const isVerifying = state.verifyingIds.has(String(c.album_id));
   const altVersions = Array.isArray(c.alt_versions) ? c.alt_versions : [];
+  const canVerify = !isFavView && Boolean(state.currentJobId || state.currentThumbUrl);
+
+  const metaParts = [`<span class="meta-id">JM${escapeHtml(c.album_id)}</span>`];
+  if (c.author) metaParts.push(escapeHtml(c.author));
+  if (c.page_count) metaParts.push(`${escapeHtml(c.page_count)}P`);
+  if (c.edition_label) metaParts.push(escapeHtml(c.edition_label));
+
+  const badgeHtml = isVerified
+    ? `<span class="jm-verified-badge" title="${escapeHtml(pm.note || "内页匹配确认")}">✓ 实锤 P${escapeHtml(pm.page_index)}</span>`
+    : score > 0
+      ? `<span class="jm-score-badge" title="${escapeHtml(reasons.join(" · "))}">${score.toFixed(0)}%</span>`
+      : "";
+
+  let verifyDockBtn = "";
+  if (canVerify) {
+    if (isVerified && pm.match_thumb_url) {
+      verifyDockBtn = `<button type="button" class="dock-btn" data-compare-id="${escapeHtml(c.album_id)}" title="内页对照">对照</button>`;
+    } else {
+      verifyDockBtn = `<button type="button" class="dock-btn" data-verify-id="${escapeHtml(c.album_id)}" ${isVerifying ? "disabled" : ""} title="全本内页视觉比对">${isVerifying ? "核验中" : "核验"}</button>`;
+    }
+  }
 
   return `
-    <article class="jm-card ${c.is_fallback ? "is-fallback" : ""} ${isNew ? "is-new" : ""} ${isVerified ? "is-verified" : ""}" style="--card-idx:${cardIdx};" data-album-id="${escapeHtml(c.album_id)}">
+    <article class="jm-card ${isNew ? "is-new" : ""} ${isVerified ? "is-verified" : ""} ${isVerifying ? "is-verifying" : ""}" style="--card-idx:${cardIdx};" data-album-id="${escapeHtml(c.album_id)}">
       <div class="jm-cover-box" data-zoom-src="${escapeHtml(c.cover_url)}">
+        <div class="jm-cover-placeholder">
+          <span>JM ${escapeHtml(c.album_id)}</span>
+        </div>
         <img src="${escapeHtml(c.cover_url)}" alt="${escapeHtml(c.title)}" loading="lazy"
              onerror="this.style.display='none';" />
-        ${score > 0 ? `<span class="jm-score-badge ${scoreCls}">${score.toFixed(0)}% 匹配</span>` : ""}
-        ${isVerified ? `<span class="jm-verified-badge" title="${escapeHtml(pm.note || "")}">✓ 内页实锤 · P${escapeHtml(pm.page_index)}</span>` : ""}
-        ${c.edition_label ? `<span class="jm-edition-badge">${escapeHtml(c.edition_label)}</span>` : ""}
+        ${badgeHtml}
         <button type="button" class="jm-fav-btn ${isFav ? "active" : ""}" data-fav-id="${escapeHtml(c.album_id)}" title="${isFav ? "取消收藏" : "收藏车牌"}">
           <svg viewBox="0 0 24 24" fill="${isFav ? "currentColor" : "none"}" stroke="currentColor" stroke-width="2" class="icon-xs">
             <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/>
           </svg>
         </button>
+        <div class="jm-hover-dock">
+          <button type="button" class="dock-btn dock-btn-primary" data-copy-id="${escapeHtml(c.album_id)}" title="复制 ${escapeHtml(copyVal)}">
+            复制 ${escapeHtml(c.album_id)}
+          </button>
+          ${verifyDockBtn}
+          <button type="button" class="dock-btn dock-btn-icon" data-open-url="${escapeHtml(c.web_url)}" title="在浏览器中打开">↗</button>
+        </div>
       </div>
-      <div class="jm-card-body">
-        <div class="jm-id-row">
-          <button type="button" class="jm-copy-btn" data-copy-id="${escapeHtml(c.album_id)}" title="点击复制车牌号 ${escapeHtml(copyVal)}">
-            JM ${escapeHtml(c.album_id)} · 复制
-          </button>
-          <button type="button" class="jm-open-btn" data-open-url="${escapeHtml(c.web_url)}" title="在浏览器中打开">
-            打开 ↗
-          </button>
-        </div>
-        ${!isFavView && (state.currentJobId || state.currentThumbUrl) ? `
-          <div class="jm-verify-actions">
-            <button type="button" class="jm-verify-btn" data-verify-id="${escapeHtml(c.album_id)}" ${isVerifying ? "disabled" : ""}>
-              ${isVerifying ? "比对内页中..." : isVerified ? "重新全本核验" : "核验内页"}
-            </button>
-            ${isVerified && pm.match_thumb_url ? `<button type="button" class="jm-compare-btn" data-compare-id="${escapeHtml(c.album_id)}">查看对照</button>` : ""}
-          </div>` : ""}
+
+      <div class="jm-card-caption">
         <div class="jm-title" title="${escapeHtml(c.title)}">${escapeHtml(c.title)}</div>
-        <div class="jm-meta">
-          ${c.author ? `<span>画师: ${escapeHtml(c.author)}</span>` : ""}
-          ${c.category ? `<span>· ${escapeHtml(c.category)}</span>` : ""}
-          ${c.page_count ? `<span>· ${escapeHtml(c.page_count)}P</span>` : ""}
-        </div>
-        ${c.matched_queries && c.matched_queries.length ? `<div class="jm-clue-hit" title="命中线索: ${escapeHtml(c.matched_queries.join(" / "))}">命中线索: ${escapeHtml(c.matched_queries[0])}</div>` : ""}
-        <div class="jm-reasons">
-          ${reasons.map((r) => `<span class="${r === "特征推测" ? "fallback-tag" : "reason-tag"}">${escapeHtml(r)}</span>`).join("")}
-          ${tags.map((t) => `<span class="plain-tag">${escapeHtml(t)}</span>`).join("")}
-        </div>
+        <div class="jm-meta" title="${escapeHtml(reasons.join(" · "))}">${metaParts.join(" · ")}</div>
         ${altVersions.length ? `
           <div class="jm-alt-wrap">
             <button type="button" class="jm-alt-toggle" data-alt-toggle="${escapeHtml(c.album_id)}">
-              <span>还有 ${escapeHtml(altVersions.length)} 个同作版本（汉化/生肉/分册）</span>
-              <span class="jm-alt-caret">▾</span>
+              <span>+${escapeHtml(altVersions.length)} 同作版本</span>
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" class="jm-alt-caret" style="width:11px;height:11px;">
+                <polyline points="4 6 8 10 12 6"/>
+              </svg>
             </button>
             <div class="jm-alt-list" data-alt-list="${escapeHtml(c.album_id)}">
               <div class="jm-alt-list-inner">
-              ${altVersions.map((alt) => `
-                <div class="jm-alt-row">
-                  <div class="jm-alt-info">
-                    <div class="jm-alt-id">JM ${escapeHtml(alt.album_id)} ${alt.edition_label ? `· ${escapeHtml(alt.edition_label)}` : ""}</div>
-                    <div class="jm-alt-title" title="${escapeHtml(alt.title)}">${escapeHtml(alt.title)}</div>
+                ${altVersions.map((alt) => `
+                  <div class="jm-alt-row">
+                    <div class="jm-alt-info">
+                      <div class="jm-alt-id">JM${escapeHtml(alt.album_id)}${alt.edition_label ? ` · ${escapeHtml(alt.edition_label)}` : ""}</div>
+                      <div class="jm-alt-title" title="${escapeHtml(alt.title)}">${escapeHtml(alt.title)}</div>
+                    </div>
+                    <div class="jm-alt-actions">
+                      ${canVerify ? `<button type="button" class="jm-mini-btn" data-verify-id="${escapeHtml(alt.album_id)}">${state.verifyingIds.has(String(alt.album_id)) ? "核验中" : "核验"}</button>` : ""}
+                      <button type="button" class="jm-mini-btn" data-copy-id="${escapeHtml(alt.album_id)}">复制</button>
+                      <button type="button" class="jm-mini-btn" data-open-url="${escapeHtml(alt.web_url)}">↗</button>
+                    </div>
                   </div>
-                  <div class="jm-alt-actions">
-                    ${!isFavView && (state.currentJobId || state.currentThumbUrl) ? `<button type="button" class="jm-mini-btn" data-verify-id="${escapeHtml(alt.album_id)}">${state.verifyingIds.has(String(alt.album_id)) ? "核验中" : "核验"}</button>` : ""}
-                    <button type="button" class="jm-mini-btn" data-copy-id="${escapeHtml(alt.album_id)}">复制</button>
-                    <button type="button" class="jm-mini-btn" data-open-url="${escapeHtml(alt.web_url)}">↗</button>
-                  </div>
-                </div>
-              `).join("")}
+                `).join("")}
               </div>
             </div>
           </div>` : ""}
@@ -488,7 +630,8 @@ function bindJmCardEvents(container, candidatesList) {
   });
 
   container.querySelectorAll("[data-copy-id]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
+    btn.addEventListener("click", async (e) => {
+      e.stopPropagation();
       const val = formatJmCopyValue(btn.dataset.copyId);
       await copyTextSafe(val);
       showToast(`已复制车牌号: ${val}`, "ok");
@@ -504,7 +647,8 @@ function bindJmCardEvents(container, candidatesList) {
   });
 
   container.querySelectorAll("[data-open-url]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
+    btn.addEventListener("click", async (e) => {
+      e.stopPropagation();
       try {
         await ApiClient.openExternal(btn.dataset.openUrl);
       } catch (err) {
@@ -535,7 +679,6 @@ function bindJmCardEvents(container, candidatesList) {
           showToast(`已收藏车牌 JM${aid}`, "ok");
         }
         updateBadges();
-        // Refresh button visual state in current container
         const nowFav = state.favoritesMap.has(String(aid));
         btn.classList.toggle("active", nowFav);
         const svg = btn.querySelector("svg");
@@ -554,7 +697,8 @@ function bindJmCardEvents(container, candidatesList) {
   });
 
   container.querySelectorAll("[data-compare-id]").forEach((btn) => {
-    btn.addEventListener("click", () => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
       const item = byId.get(String(btn.dataset.compareId));
       const coverEl = btn.closest(".jm-card")?.querySelector(".jm-cover-box img") || null;
       if (item) openCompareModal(item, coverEl);
@@ -562,7 +706,8 @@ function bindJmCardEvents(container, candidatesList) {
   });
 
   container.querySelectorAll("[data-verify-id]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
+    btn.addEventListener("click", async (e) => {
+      e.stopPropagation();
       const aid = String(btn.dataset.verifyId);
       if (state.verifyingIds.has(aid)) return;
       state.verifyingIds.add(aid);
@@ -582,7 +727,6 @@ function bindJmCardEvents(container, candidatesList) {
               const reason = `内页实锤 · 第 ${pm.page_index} 页`;
               const prevReasons = (state.jmCandidates[idx].match_reasons || []).filter((r) => !r.startsWith("内页实锤"));
               state.jmCandidates[idx].match_reasons = [reason, ...prevReasons];
-              state.jmCandidates[idx].is_fallback = false;
               const hitItem = state.jmCandidates.splice(idx, 1)[0];
               state.jmCandidates.unshift(hitItem);
             }
@@ -620,8 +764,8 @@ function renderUpstreamView() {
       return `
         <div class="eng-status-card">
           <div class="eng-status-top">
-            <span class="engine-badge badge-${escapeHtml(res.engine)}">${escapeHtml(label)}</span>
-            ${res.search_url ? `<button type="button" class="btn btn-ghost btn-xs" data-open-ext="${escapeHtml(res.search_url)}">原站结果 ↗</button>` : ""}
+            <span class="engine-badge">${escapeHtml(label)}</span>
+            ${res.search_url ? `<button type="button" class="btn btn-ghost btn-xs" data-open-ext="${escapeHtml(res.search_url)}">原站 ↗</button>` : ""}
           </div>
           <div class="eng-status-msg">${escapeHtml(statusDesc)}</div>
           ${res.hint ? `<div class="eng-status-hint">${escapeHtml(res.hint)}</div>` : ""}
@@ -648,7 +792,7 @@ function renderUpstreamView() {
 
   const listEl = $("upstreamList");
   if (!allHits.length) {
-    listEl.innerHTML = `<div class="diag-placeholder" style="padding:24px;text-align:center;">暂无符合条件的外站结果</div>`;
+    listEl.innerHTML = `<div class="diag-placeholder" style="padding:36px;text-align:center;">暂无符合条件的外站结果</div>`;
     return;
   }
 
@@ -664,7 +808,7 @@ function renderUpstreamView() {
           ${thumbUrl ? `<img class="upstream-thumb" src="${escapeHtml(thumbUrl)}" loading="lazy" data-zoom-src="${escapeHtml(thumbUrl)}" onerror="this.style.display='none';" />` : ""}
           <div class="upstream-info">
             <div class="upstream-top-line">
-              <span class="engine-badge badge-${escapeHtml(h.engine)}">${escapeHtml(label)}</span>
+              <span class="engine-badge">${escapeHtml(label)}</span>
               ${h.similarity !== null && h.similarity !== undefined ? `<span class="mono-badge">相似度 ${h.similarity}%</span>` : ""}
               ${h.source_site ? `<span class="plain-tag">${escapeHtml(h.source_site)}</span>` : ""}
             </div>
@@ -715,6 +859,7 @@ async function runImageSearch() {
     state.currentEs = null;
   }
 
+  toggleEnginePopover(false);
   state.searching = true;
   state.engineResults = {};
   state.clues = [];
@@ -724,7 +869,7 @@ async function runImageSearch() {
   state.verifyingIds.clear();
   state.prevScores.clear();
   $("startSearchBtn").disabled = true;
-  $("startSearchLabel").textContent = "正在识图搜索...";
+  $("startSearchLabel").textContent = "识图中...";
   setScanningVisual(true);
   $("jmResultsGrid").classList.add("hidden");
   $("jmEmptyState").classList.add("hidden");
@@ -767,13 +912,13 @@ async function runImageSearch() {
         const msg = prog.status === "verified"
           ? `内页实锤：JM${prog.album_id} 第 ${prog.page_index} 页`
           : `第 3 波：核验 JM${prog.album_id} (${prog.scanned || 0}/${prog.total || "?"} 页)...`;
-        $("pipelineStatusText").textContent = msg;
+        setStepperStage("verify", msg);
       },
       complete: (payload) => {
         state.searching = false;
         setScanningVisual(false);
         $("startSearchBtn").disabled = false;
-        $("startSearchLabel").textContent = "开始识图并反查禁漫";
+        $("startSearchLabel").textContent = "开始识图";
         renderEnginePillsStatus(false);
         setStepperStage("complete", `完成 · 命中 ${payload.jm_candidates?.length || 0} 个禁漫结果`);
         refreshHistory();
@@ -783,7 +928,7 @@ async function runImageSearch() {
         setScanningVisual(false);
         showJmSkeleton(false);
         $("startSearchBtn").disabled = false;
-        $("startSearchLabel").textContent = "开始识图并反查禁漫";
+        $("startSearchLabel").textContent = "开始识图";
         renderEnginePillsStatus(false);
         setStepperStage("complete", "搜索中断");
         showToast(errData.message || "搜索过程中出现错误", "err");
@@ -794,7 +939,7 @@ async function runImageSearch() {
           setScanningVisual(false);
           showJmSkeleton(false);
           $("startSearchBtn").disabled = false;
-          $("startSearchLabel").textContent = "开始识图并反查禁漫";
+          $("startSearchLabel").textContent = "开始识图";
           renderEnginePillsStatus(false);
         }
       },
@@ -804,7 +949,7 @@ async function runImageSearch() {
     setScanningVisual(false);
     showJmSkeleton(false);
     $("startSearchBtn").disabled = false;
-    $("startSearchLabel").textContent = "开始识图并反查禁漫";
+    $("startSearchLabel").textContent = "开始识图";
     renderEnginePillsStatus(false);
     showToast(`启动搜索失败: ${err.message}`, "err");
   }
@@ -813,9 +958,11 @@ async function runImageSearch() {
 async function runManualJmSearch(query) {
   const q = (query || $("manualJmInput").value || "").trim();
   if (!q) return;
-  const btn = $("manualJmBtn");
-  btn.disabled = true;
-  btn.textContent = "搜索中...";
+  switchMainView("search");
+  if (!state.workspaceOpen) {
+    enterWorkspaceMode({ mode: state.selectedFile ? "cropper" : "manual", thumbUrl: state.currentThumbUrl });
+  }
+  switchResultTab("jm");
   showJmSkeleton(true);
   $("jmResultsGrid").classList.add("hidden");
   $("jmEmptyState").classList.add("hidden");
@@ -824,17 +971,41 @@ async function runManualJmSearch(query) {
   try {
     const res = await ApiClient.manualJmSearch(q, 1);
     renderJmCandidates(res.candidates || []);
-    setStepperStage("complete", `站内搜索命中 ${res.candidates?.length || 0} 条`);
+    setStepperStage("complete", `站内搜索「${q}」命中 ${res.candidates?.length || 0} 条`);
   } catch (err) {
     showJmSkeleton(false);
     showToast(`站内搜索失败: ${err.message}`, "err");
-  } finally {
-    btn.disabled = false;
-    btn.textContent = "站内搜索";
   }
 }
 
 /* ---------------- History & Favorites ---------------- */
+
+async function openHistoryRecord(id) {
+  try {
+    const rec = await ApiClient.getHistoryDetail(id);
+    const payload = rec.payload || {};
+    state.selectedFile = null;
+    state.currentJobId = rec.id || "";
+    state.currentThumbUrl = rec.thumb_path ? `/api/thumb/${encodeURIComponent(rec.thumb_path)}` : "";
+    state.engineResults = {};
+    for (const r of payload.engine_results || []) {
+      state.engineResults[r.engine] = r;
+    }
+    state.clues = payload.clues || [];
+    state.prevScores.clear();
+
+    switchMainView("search");
+    enterWorkspaceMode({ mode: "thumb", thumbUrl: state.currentThumbUrl });
+    renderEnginePillsStatus(false);
+    renderCluesChips(state.clues);
+    renderUpstreamView();
+    renderJmCandidates(payload.jm_candidates || []);
+    switchResultTab("jm");
+    setStepperStage("complete", `已载入历史存档 · ${formatRelativeTime(rec.created_at)}`);
+  } catch (err) {
+    showToast(`加载历史失败: ${err.message}`, "err");
+  }
+}
 
 async function refreshHistory() {
   try {
@@ -846,9 +1017,44 @@ async function refreshHistory() {
 }
 
 function renderHistoryGrid() {
+  // 1. Render Landing Recent Wall (top 10 archival blocks)
+  const landingSec = $("landingRecentSection");
+  const landingGrid = $("landingRecentGrid");
+  const landingCount = $("landingRecentCount");
+  if (landingSec && landingGrid) {
+    if (!state.historyList.length) {
+      landingSec.classList.add("hidden");
+      landingGrid.innerHTML = "";
+    } else {
+      landingSec.classList.remove("hidden");
+      if (landingCount) landingCount.textContent = `· ${state.historyList.length}`;
+      landingGrid.innerHTML = state.historyList
+        .slice(0, 10)
+        .map(
+          (item, idx) => `
+          <article class="recent-tile" style="--tile-idx:${idx};" data-history-id="${escapeHtml(item.id)}">
+            <div class="recent-thumb-box">
+              <img src="/api/thumb/${escapeHtml(item.thumb_path)}" loading="lazy" onerror="this.style.opacity='0.15';" />
+            </div>
+            <div class="recent-caption">
+              <div class="recent-title" title="${escapeHtml(item.top_jm_title || item.source_label)}">${escapeHtml(item.top_jm_title || item.source_label || "识图记录")}</div>
+              <div class="recent-sub" title="${escapeHtml(formatRelativeTime(item.created_at))}">${item.top_jm_id ? `JM${escapeHtml(item.top_jm_id)} · ` : ""}${item.jm_count} 条 · ${escapeHtml(formatCompactTime(item.created_at))}</div>
+            </div>
+          </article>`
+        )
+        .join("");
+
+      landingGrid.querySelectorAll(".recent-tile").forEach((tile) => {
+        tile.addEventListener("click", () => openHistoryRecord(tile.dataset.historyId));
+      });
+    }
+  }
+
+  // 2. Render Full History View Grid
   const grid = $("historyGrid");
+  if (!grid) return;
   if (!state.historyList.length) {
-    grid.innerHTML = `<div class="diag-placeholder" style="padding:36px;text-align:center;grid-column:1/-1;">暂无历史搜索记录</div>`;
+    grid.innerHTML = `<div class="diag-placeholder" style="padding:48px;text-align:center;grid-column:1/-1;">暂无历史搜索记录</div>`;
     return;
   }
   grid.innerHTML = state.historyList
@@ -883,28 +1089,7 @@ function renderHistoryGrid() {
   });
 
   grid.querySelectorAll(".history-card").forEach((card) => {
-    card.addEventListener("click", async () => {
-      try {
-        const rec = await ApiClient.getHistoryDetail(card.dataset.historyId);
-        const payload = rec.payload || {};
-        state.currentJobId = rec.id || "";
-        state.currentThumbUrl = rec.thumb_path ? `/api/thumb/${encodeURIComponent(rec.thumb_path)}` : "";
-        state.engineResults = {};
-        for (const r of payload.engine_results || []) {
-          state.engineResults[r.engine] = r;
-        }
-        state.clues = payload.clues || [];
-        renderEnginePillsStatus(false);
-        renderCluesChips(state.clues);
-        renderUpstreamView();
-        renderJmCandidates(payload.jm_candidates || []);
-        setStepperStage("complete", `已还原历史记录 (${formatRelativeTime(rec.created_at)})`);
-        switchMainView("search");
-        switchResultTab("jm");
-      } catch (err) {
-        showToast(`加载历史失败: ${err.message}`, "err");
-      }
-    });
+    card.addEventListener("click", () => openHistoryRecord(card.dataset.historyId));
   });
 }
 
@@ -930,7 +1115,7 @@ function renderFavoritesGrid() {
   });
 
   if (!items.length) {
-    grid.innerHTML = `<div class="diag-placeholder" style="padding:36px;text-align:center;grid-column:1/-1;">暂无收藏车牌，可在搜索结果卡片右上角点击书签收藏</div>`;
+    grid.innerHTML = `<div class="diag-placeholder" style="padding:48px;text-align:center;grid-column:1/-1;">暂无收藏车牌，可在搜索结果卡片右上角点击书签收藏</div>`;
     return;
   }
 
@@ -940,7 +1125,7 @@ function renderFavoritesGrid() {
     match_reasons: [],
     is_favorite: true,
   }));
-  grid.innerHTML = pseudoCandidates.map((c) => buildJmCardHtml(c, true)).join("");
+  grid.innerHTML = pseudoCandidates.map((c, idx) => buildJmCardHtml(c, true, idx, false)).join("");
   bindJmCardEvents(grid, pseudoCandidates);
 }
 
@@ -957,24 +1142,24 @@ function updateBadges() {
 
 function updateProxyIndicator(cfg) {
   const pill = $("proxyIndicator");
+  if (!pill) return;
   pill.classList.remove("is-proxy", "is-direct");
   if (cfg.effective_proxy) {
     pill.classList.add("is-proxy");
     pill.title = `当前生效代理: ${cfg.effective_proxy}`;
-    pill.querySelector(".proxy-label").textContent = "代理";
+    pill.querySelector(".proxy-label").textContent = "代理已连接";
   } else {
     pill.classList.add("is-direct");
     pill.title = "当前为直连模式（未检测到有效代理）";
-    pill.querySelector(".proxy-label").textContent = "直连";
+    pill.querySelector(".proxy-label").textContent = "直连模式";
   }
 }
 
 function updateSearchModeSwitch() {
-  const group = $("searchModeSwitch");
-  if (group) group.classList.toggle("is-fast", state.searchMode === "fast");
   document.querySelectorAll("#searchModeSwitch .mode-pill").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.mode === state.searchMode);
   });
+  renderEnginePillsStatus(state.searching);
 }
 
 function populateSettingsForm(cfg) {
@@ -1063,6 +1248,7 @@ async function triggerWd14Download() {
 }
 
 function openSettings() {
+  toggleEnginePopover(false);
   if (state.config) populateSettingsForm(state.config);
   $("settingsBackdrop").classList.add("is-open");
   $("settingsDrawer").classList.add("is-open");
@@ -1147,11 +1333,11 @@ async function runConnectivityTest() {
   }
 }
 
-/* ---------------- View Switching & Lightbox ---------------- */
+/* ---------------- View Switching, Lightbox & Compare Modal ---------------- */
 
 function switchMainView(viewName) {
   runWithViewTransition(() => {
-    document.querySelectorAll(".rail-btn[data-view]").forEach((btn) => {
+    document.querySelectorAll(".top-nav .nav-tab[data-view]").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.view === viewName);
     });
     document.querySelectorAll(".main-content > .view").forEach((v) => {
@@ -1193,7 +1379,8 @@ function openLightbox(src, sourceEl = null) {
     targetImg.style.viewTransitionName = "hero-cover";
     modal.classList.add("is-open");
   });
-  vt.finished.finally(() => {
+  vt.ready.catch(() => {});
+  vt.finished.catch(() => {}).finally(() => {
     sourceEl.style.viewTransitionName = "";
     targetImg.style.viewTransitionName = "";
   });
@@ -1212,7 +1399,8 @@ function closeLightbox() {
       modal.classList.remove("is-open");
       sourceEl.style.viewTransitionName = "hero-cover";
     });
-    vt.finished.finally(() => {
+    vt.ready.catch(() => {});
+    vt.finished.catch(() => {}).finally(() => {
       sourceEl.style.viewTransitionName = "";
       targetImg.style.viewTransitionName = "";
       if (!modal.classList.contains("is-open")) targetImg.src = "";
@@ -1267,7 +1455,8 @@ function openCompareModal(cand, sourceEl = null) {
       targetImg.style.viewTransitionName = "hero-cover";
       modal.classList.add("is-open");
     });
-    vt.finished.finally(() => {
+    vt.ready.catch(() => {});
+    vt.finished.catch(() => {}).finally(() => {
       sourceEl.style.viewTransitionName = "";
       targetImg.style.viewTransitionName = "";
     });
@@ -1290,20 +1479,7 @@ function closeCompareModal() {
   }, 240);
 }
 
-/* ---------------- Spotlight & Raycast Command Palette ---------------- */
-
-function attachSpotlightTracking(containerId, cardSelector) {
-  const box = $(containerId);
-  if (!box) return;
-  box.addEventListener("pointermove", (e) => {
-    if (prefersReducedMotion()) return;
-    const card = e.target.closest(cardSelector);
-    if (!card) return;
-    const rect = card.getBoundingClientRect();
-    card.style.setProperty("--mx", `${e.clientX - rect.left}px`);
-    card.style.setProperty("--my", `${e.clientY - rect.top}px`);
-  });
-}
+/* ---------------- Raycast Command Palette (Ctrl+K) ---------------- */
 
 let cmdItems = [];
 let cmdSelectedIdx = 0;
@@ -1311,15 +1487,17 @@ let cmdSelectedIdx = 0;
 function buildCommandCatalog(queryRaw) {
   const q = (queryRaw || "").trim();
   const base = [
-    { group: "风格", title: "切换界面风格：光学暗室 (Linear × Eagle × Lens)", hint: "Studio", action: () => runWithViewTransition(() => applyTheme("studio")) },
-    { group: "风格", title: "切换界面风格：Are.na 纸本浅色", hint: "Paper", action: () => runWithViewTransition(() => applyTheme("light")) },
-    { group: "风格", title: "切换界面风格：Are.na 暗房墨黑", hint: "Dark", action: () => runWithViewTransition(() => applyTheme("dark")) },
+    { group: "主题", title: "切换为 Paper Gallery 纸本浅色画廊", hint: "Light", action: () => runWithViewTransition(() => applyTheme("light")) },
+    { group: "主题", title: "切换为 Darkroom 暗房深色画廊", hint: "Dark", action: () => runWithViewTransition(() => applyTheme("dark")) },
+    { group: "画廊", title: "封面尺寸：紧凑高密度视图 (175px)", hint: "Compact", action: () => applyCoverScale(175) },
+    { group: "画廊", title: "封面尺寸：标准画廊视图 (200px)", hint: "Standard", action: () => applyCoverScale(200) },
+    { group: "画廊", title: "封面尺寸：大封面精选视图 (265px)", hint: "Large", action: () => applyCoverScale(265) },
     { group: "模式", title: "切换为「深度冗余」3 波搜索", hint: "Deep", action: () => { state.searchMode = "deep"; updateSearchModeSwitch(); ApiClient.saveConfig({ search_mode: "deep" }).catch(() => {}); } },
     { group: "模式", title: "切换为「极速」单波并发搜索", hint: "Fast", action: () => { state.searchMode = "fast"; updateSearchModeSwitch(); ApiClient.saveConfig({ search_mode: "fast" }).catch(() => {}); } },
-    { group: "导航", title: "前往「搜图工作台」", hint: "Search", action: () => switchMainView("search") },
+    { group: "导航", title: "前往「首页画廊」", hint: "Home", action: () => { switchMainView("search"); returnToLandingMode(); } },
     { group: "导航", title: "前往「搜索历史」", hint: "History", action: () => switchMainView("history") },
     { group: "导航", title: "前往「车牌收藏夹」", hint: "Favorites", action: () => switchMainView("favorites") },
-    { group: "工具", title: "打开设置与网络/WD14 模型面板", hint: "Settings", action: () => openSettings() },
+    { group: "工具", title: "打开设置与网络 / WD14 模型面板", hint: "Settings", action: () => openSettings() },
     { group: "工具", title: "立即运行全引擎连通性诊断", hint: "Test", action: () => { openSettings(); runConnectivityTest(); } },
   ];
   if (state.selectedFile && !state.searching) {
@@ -1353,8 +1531,6 @@ function buildCommandCatalog(queryRaw) {
       title: `在禁漫站内直接搜索：「${q}」`,
       hint: "Enter",
       action: () => {
-        switchMainView("search");
-        switchResultTab("jm");
         $("manualJmInput").value = q;
         runManualJmSearch(q);
       },
@@ -1369,7 +1545,7 @@ function renderCmdPaletteList() {
   cmdItems = buildCommandCatalog(q);
   if (cmdSelectedIdx >= cmdItems.length) cmdSelectedIdx = Math.max(0, cmdItems.length - 1);
   if (!cmdItems.length) {
-    listEl.innerHTML = `<div class="diag-placeholder" style="padding:14px;text-align:center;">无匹配命令</div>`;
+    listEl.innerHTML = `<div class="diag-placeholder" style="padding:18px;text-align:center;">无匹配命令</div>`;
     return;
   }
   listEl.innerHTML = cmdItems
@@ -1395,6 +1571,7 @@ function renderCmdPaletteList() {
 }
 
 function openCmdPalette() {
+  toggleEnginePopover(false);
   const modal = $("cmdPaletteModal");
   if (!modal) return;
   cmdSelectedIdx = 0;
@@ -1413,34 +1590,72 @@ function closeCmdPalette() {
 /* ---------------- Bootstrap ---------------- */
 
 async function initApp() {
-  let savedTheme = "studio";
+  let savedTheme = "light";
   try {
     const raw = localStorage.getItem("jm_lens_theme");
     if (THEME_ORDER.includes(raw)) savedTheme = raw;
   } catch (_) {}
   applyTheme(savedTheme);
 
+  let savedScale = 200;
+  try {
+    const rawScale = Number(localStorage.getItem("jm_lens_card_scale"));
+    if (rawScale >= 165 && rawScale <= 285) savedScale = rawScale;
+  } catch (_) {}
+  applyCoverScale(savedScale);
+
   const themeBtn = $("themeToggleBtn");
   if (themeBtn) {
     themeBtn.addEventListener("click", () => {
-      const cur = document.documentElement.dataset.theme || "studio";
-      const next = THEME_ORDER[(THEME_ORDER.indexOf(cur) + 1) % THEME_ORDER.length];
+      const cur = document.documentElement.dataset.theme || "light";
+      const next = cur === "dark" ? "light" : "dark";
       runWithViewTransition(() => applyTheme(next));
     });
   }
 
-  attachSpotlightTracking("jmResultsGrid", ".jm-card");
-  attachSpotlightTracking("favoritesGrid", ".jm-card");
-  attachSpotlightTracking("historyGrid", ".history-card");
-  attachSpotlightTracking("engineStatusStrip", ".eng-status-card");
-
   cropper = new ImageCropper($("cropCanvas"), (size) => {
-    $("cropSizeBadge").textContent = `${size.w} × ${size.h} px`;
+    $("cropSizeBadge").textContent = size.w > 0 ? `${size.w} × ${size.h}` : "";
   });
 
-  // Rail view navigation
-  document.querySelectorAll(".rail-btn[data-view]").forEach((btn) => {
+  // Topbar Brand & Navigation
+  $("brandHomeBtn").addEventListener("click", () => {
+    switchMainView("search");
+    returnToLandingMode();
+  });
+  document.querySelectorAll(".top-nav .nav-tab[data-view]").forEach((btn) => {
     btn.addEventListener("click", () => switchMainView(btn.dataset.view));
+  });
+  $("backToLandingBtn").addEventListener("click", returnToLandingMode);
+  $("landingViewAllHistoryBtn").addEventListener("click", () => switchMainView("history"));
+  $("uploadNewBtn").addEventListener("click", () => $("fileInput").click());
+  $("dismissStatusBtn").addEventListener("click", () => $("statusIsland").classList.add("hidden"));
+
+  // Engine Popover
+  $("enginePopoverBtn").addEventListener("click", (e) => {
+    e.stopPropagation();
+    toggleEnginePopover();
+  });
+  $("specimenEngineSummary").addEventListener("click", (e) => {
+    e.stopPropagation();
+    toggleEnginePopover();
+  });
+  $("popoverSettingsLink").addEventListener("click", openSettings);
+  document.addEventListener("click", (e) => {
+    const pop = $("enginePopover");
+    if (
+      pop &&
+      pop.classList.contains("is-open") &&
+      !pop.contains(e.target) &&
+      !$("enginePopoverBtn").contains(e.target) &&
+      !$("specimenEngineSummary").contains(e.target)
+    ) {
+      toggleEnginePopover(false);
+    }
+  });
+
+  // Cover Scale Slider
+  $("coverScaleSlider").addEventListener("input", (e) => {
+    applyCoverScale(e.target.value);
   });
 
   // Result tabs & upstream filter chips
@@ -1457,14 +1672,28 @@ async function initApp() {
   });
 
   // File & URL input
-  $("chooseFileArea").addEventListener("click", () => $("fileInput").click());
+  $("chooseFileArea").addEventListener("click", (e) => {
+    if (e.target.closest("button")) return;
+    $("fileInput").click();
+  });
   $("pickFileBtn").addEventListener("click", (e) => {
     e.stopPropagation();
     $("fileInput").click();
   });
+  $("toggleUrlBarBtn").addEventListener("click", (e) => {
+    e.stopPropagation();
+    const row = $("urlLoaderRow");
+    row.classList.toggle("hidden");
+    if (!row.classList.contains("hidden")) {
+      $("imageUrlInput").focus();
+    }
+  });
   $("fileInput").addEventListener("change", (e) => {
     const file = e.target.files?.[0];
-    if (file) loadBlobIntoCropper(file, file.name);
+    if (file) {
+      switchMainView("search");
+      loadBlobIntoCropper(file, file.name);
+    }
     e.target.value = "";
   });
 
@@ -1473,10 +1702,36 @@ async function initApp() {
     if (e.key === "Enter") loadRemoteImageUrl($("imageUrlInput").value);
   });
 
+  // Omnibox (smart URL vs manual JM search)
+  const omniInput = $("manualJmInput");
+  const omniGoBtn = $("manualJmBtn");
+  const handleOmniSubmit = () => {
+    const val = omniInput.value.trim();
+    if (!val) return;
+    if (/^https?:\/\//i.test(val)) {
+      omniInput.value = "";
+      omniGoBtn.classList.add("hidden");
+      switchMainView("search");
+      loadRemoteImageUrl(val);
+    } else {
+      runManualJmSearch(val);
+    }
+  };
+  omniInput.addEventListener("input", () => {
+    omniGoBtn.classList.toggle("hidden", !omniInput.value.trim());
+  });
+  omniInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      handleOmniSubmit();
+    }
+  });
+  omniGoBtn.addEventListener("click", handleOmniSubmit);
+
   // Cropper actions
   $("autoTrimBtn").addEventListener("click", handleAutoTrim);
   $("resetCropBtn").addEventListener("click", () => cropper.resetCrop());
-  $("clearImageBtn").addEventListener("click", clearLoadedImage);
+  $("clearImageBtn").addEventListener("click", () => $("fileInput").click());
 
   // Engine pills toggle
   document.querySelectorAll("#enginePills .engine-pill").forEach((pill) => {
@@ -1497,12 +1752,8 @@ async function initApp() {
     });
   });
 
-  // Search triggers
+  // Search CTA
   $("startSearchBtn").addEventListener("click", runImageSearch);
-  $("manualJmBtn").addEventListener("click", () => runManualJmSearch());
-  $("manualJmInput").addEventListener("keydown", (e) => {
-    if (e.key === "Enter") runManualJmSearch();
-  });
 
   // History & Favorites controls
   $("clearHistoryBtn").addEventListener("click", async () => {
@@ -1521,7 +1772,11 @@ async function initApp() {
   $("testConnBtn").addEventListener("click", runConnectivityTest);
   if ($("wd14DownloadBtn")) $("wd14DownloadBtn").addEventListener("click", triggerWd14Download);
 
-  // Lightbox & Side-by-Side Compare Modal
+  // Lightbox & Compare Modal
+  $("specimenThumbBox").addEventListener("click", () => {
+    const src = $("specimenThumbImg").src;
+    if (src) openLightbox(src, $("specimenThumbImg"));
+  });
   $("closeLightboxBtn").addEventListener("click", closeLightbox);
   $("lightboxModal").addEventListener("click", (e) => {
     if (e.target === $("lightboxModal")) closeLightbox();
@@ -1540,7 +1795,7 @@ async function initApp() {
     });
   }
 
-  // Global clipboard paste (Ctrl+V)
+  // Global clipboard paste (Ctrl+V — skip when typing text URL unless image data is on clipboard)
   window.addEventListener("paste", (e) => {
     const items = e.clipboardData?.items || [];
     for (const item of items) {
@@ -1586,40 +1841,35 @@ async function initApp() {
     }
   });
 
-  if ($("openCmdPaletteBtn")) {
-    $("openCmdPaletteBtn").addEventListener("click", openCmdPalette);
-  }
-  if ($("cmdPaletteModal")) {
-    $("cmdPaletteModal").addEventListener("click", (e) => {
-      if (e.target === $("cmdPaletteModal")) closeCmdPalette();
-    });
-  }
-  if ($("cmdPaletteInput")) {
-    $("cmdPaletteInput").addEventListener("input", () => {
-      cmdSelectedIdx = 0;
-      renderCmdPaletteList();
-    });
-    $("cmdPaletteInput").addEventListener("keydown", (e) => {
-      if (e.key === "ArrowDown") {
-        e.preventDefault();
-        if (cmdItems.length) {
-          cmdSelectedIdx = (cmdSelectedIdx + 1) % cmdItems.length;
-          renderCmdPaletteList();
-        }
-      } else if (e.key === "ArrowUp") {
-        e.preventDefault();
-        if (cmdItems.length) {
-          cmdSelectedIdx = (cmdSelectedIdx - 1 + cmdItems.length) % cmdItems.length;
-          renderCmdPaletteList();
-        }
-      } else if (e.key === "Enter") {
-        e.preventDefault();
-        const chosen = cmdItems[cmdSelectedIdx];
-        closeCmdPalette();
-        if (chosen) chosen.action();
+  // Command Palette
+  $("openCmdPaletteBtn").addEventListener("click", openCmdPalette);
+  $("cmdPaletteModal").addEventListener("click", (e) => {
+    if (e.target === $("cmdPaletteModal")) closeCmdPalette();
+  });
+  $("cmdPaletteInput").addEventListener("input", () => {
+    cmdSelectedIdx = 0;
+    renderCmdPaletteList();
+  });
+  $("cmdPaletteInput").addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      if (cmdItems.length) {
+        cmdSelectedIdx = (cmdSelectedIdx + 1) % cmdItems.length;
+        renderCmdPaletteList();
       }
-    });
-  }
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      if (cmdItems.length) {
+        cmdSelectedIdx = (cmdSelectedIdx - 1 + cmdItems.length) % cmdItems.length;
+        renderCmdPaletteList();
+      }
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      const chosen = cmdItems[cmdSelectedIdx];
+      closeCmdPalette();
+      if (chosen) chosen.action();
+    }
+  });
 
   // Keyboard shortcuts
   window.addEventListener("keydown", (e) => {
@@ -1633,6 +1883,7 @@ async function initApp() {
       return;
     }
     if (e.key === "Escape") {
+      toggleEnginePopover(false);
       closeCmdPalette();
       closeLightbox();
       closeCompareModal();

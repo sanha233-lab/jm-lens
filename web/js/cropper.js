@@ -231,24 +231,23 @@ class ImageCropper {
 
     const b = this._cropBoxPixels();
 
-    const theme = document.documentElement.dataset.theme || "studio";
-    const isStudio = theme === "studio";
+    const theme = document.documentElement.dataset.theme || "light";
     const isDark = theme === "dark";
-    const inkColor = isStudio ? "#22d3ee" : isDark ? "#ecece8" : "#141413";
-    const contrastFill = isStudio ? "#090a0d" : isDark ? "#141412" : "#ffffff";
+    const inkColor = isDark ? "#f2f2ef" : "#161614";
+    const contrastFill = isDark ? "#161616" : "#ffffff";
 
     // Dimmed exterior mask
     ctx.save();
-    ctx.fillStyle = isDark || isStudio ? "rgba(8, 9, 13, 0.62)" : "rgba(20, 20, 19, 0.44)";
+    ctx.fillStyle = isDark ? "rgba(8, 8, 8, 0.62)" : "rgba(22, 22, 20, 0.42)";
     ctx.beginPath();
     ctx.rect(dx, dy, dw, dh);
     ctx.rect(b.x, b.y, b.w, b.h);
     ctx.fill("evenodd");
     ctx.restore();
 
-    // Crop box double hairline + rule-of-thirds guides
+    // Crop box double hairline + crisp rule-of-thirds guides
     ctx.save();
-    ctx.strokeStyle = "rgba(255, 255, 255, 0.85)";
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.90)";
     ctx.lineWidth = 1.6;
     ctx.strokeRect(b.x, b.y, b.w, b.h);
 
@@ -256,43 +255,34 @@ class ImageCropper {
     ctx.lineWidth = 1;
     ctx.strokeRect(b.x + 1, b.y + 1, Math.max(2, b.w - 2), Math.max(2, b.h - 2));
 
-    ctx.strokeStyle = "rgba(255, 255, 255, 0.25)";
-    ctx.lineWidth = 0.75;
+    // Rule-of-thirds dashed grid with dual stroke so it remains visible on pure white paper
     ctx.setLineDash([3, 4]);
     for (let i = 1; i <= 2; i++) {
       const gx = b.x + (b.w * i) / 3;
       const gy = b.y + (b.h * i) / 3;
+
+      ctx.strokeStyle = "rgba(0, 0, 0, 0.24)";
+      ctx.lineWidth = 1.25;
       ctx.beginPath();
       ctx.moveTo(gx, b.y);
       ctx.lineTo(gx, b.y + b.h);
+      ctx.moveTo(b.x, gy);
+      ctx.lineTo(b.x + b.w, gy);
       ctx.stroke();
 
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.55)";
+      ctx.lineWidth = 0.75;
       ctx.beginPath();
+      ctx.moveTo(gx, b.y);
+      ctx.lineTo(gx, b.y + b.h);
       ctx.moveTo(b.x, gy);
       ctx.lineTo(b.x + b.w, gy);
       ctx.stroke();
     }
     ctx.restore();
 
-    // Crisp L-shaped archival corner marks + 8 Square Drafting Handles
-    const mark = Math.min(12, b.w * 0.22, b.h * 0.22);
+    // Clean 8 precision square drafting handles without colliding vertex L-brackets
     ctx.save();
-    ctx.strokeStyle = inkColor;
-    ctx.lineWidth = 2.2;
-    const corners = [
-      [b.x, b.y, 1, 1],
-      [b.x + b.w, b.y, -1, 1],
-      [b.x + b.w, b.y + b.h, -1, -1],
-      [b.x, b.y + b.h, 1, -1],
-    ];
-    for (const [cx, cy, sx, sy] of corners) {
-      ctx.beginPath();
-      ctx.moveTo(cx, cy + sy * mark);
-      ctx.lineTo(cx, cy);
-      ctx.lineTo(cx + sx * mark, cy);
-      ctx.stroke();
-    }
-
     const pts = [
       [b.x, b.y],
       [b.x + b.w / 2, b.y],
