@@ -201,7 +201,7 @@ def _match_des_pair(
         return False, 0, 0.0
 
     inlier_ratio = inliers / float(len(good))
-    verified = (inliers >= 18 and inlier_ratio >= 0.34) or (inliers >= 26 and inlier_ratio >= 0.22)
+    verified = (inliers >= 26 and inlier_ratio >= 0.40) or (inliers >= 34 and inlier_ratio >= 0.26)
     conf = min(99.5, round(72.0 + inliers * 0.7 + inlier_ratio * 12.0, 1)) if verified else min(
         68.0, round(inliers * 3.0, 1)
     )
@@ -266,8 +266,20 @@ def select_page_indices(
         front = min(6, total_pages)
         for i in range(front):
             ordered.append(i)
-        for offset in range(4):
-            for i in range(front + offset, total_pages, 4):
+        # Sweep the interior outward from the middle. Under a tight per-candidate
+        # budget only the first few batches run, so reaching mid-book pages early
+        # matters more than walking every 4th page in reading order.
+        if total_pages > front:
+            mid = (front + total_pages - 1) / 2.0
+            span = np.linspace(
+                front, total_pages - 1, num=min(total_pages - front, 14), dtype=int
+            ).tolist()
+            span.sort(key=lambda x: abs(x - mid))
+            for i in span:
+                if i not in ordered:
+                    ordered.append(i)
+        for i in range(total_pages):
+            if i not in ordered:
                 ordered.append(i)
         return [i for i in ordered if i not in seen]
 
@@ -280,7 +292,12 @@ def select_page_indices(
         rem_slots = max(1, 42 - len(picked))
         if total_pages > front:
             span = np.linspace(front, total_pages - 1, num=min(rem_slots, total_pages - front), dtype=int)
-            for idx in span.tolist():
+            # Order the interior sweep outward from mid-book. A tight per-candidate
+            # budget only covers the first few batches, so an interior-page query must
+            # reach the middle before the budget runs out. The element set is
+            # unchanged, only the visiting order.
+            mid = (front + total_pages - 1) / 2.0
+            for idx in sorted(span.tolist(), key=lambda x: abs(x - mid)):
                 if idx not in picked and idx not in seen:
                     picked.append(idx)
         return picked

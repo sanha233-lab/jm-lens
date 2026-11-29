@@ -132,6 +132,20 @@ def test_select_page_indices_tiered_and_deduplicated():
     assert set(full) == set(range(200))
 
 
+def test_select_page_indices_reaches_interior_pages_early():
+    """A tight per-candidate budget must reach interior pages, not only the opening spread.
+
+    Regression: for a 33-page album the old order put index 16 at position 23,
+    so the ~7.5s per-candidate budget only scanned the first two batches
+    (pages 1-12) and an interior-page query was never compared at all.
+    """
+    order = select_page_indices(33, mode="auto")
+    assert set(order) == set(range(33))
+    assert order[:6] == [0, 1, 2, 3, 4, 5]
+    # Index 16 must land inside the first three 4-page batches.
+    assert order.index(16) < 12
+
+
 def test_group_candidate_versions_prioritizes_verified_and_chinese():
     ed_cn, w_cn = classify_edition_label("[メツブシ] デコ×デコ [中国翻訳]", ["漢化"])
     ed_raw, w_raw = classify_edition_label("[メツブシ] デコ×デコ [DL版]", [])
