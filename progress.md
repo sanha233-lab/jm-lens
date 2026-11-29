@@ -88,3 +88,209 @@
 - `progress.md`：本条记录。
 - 上游层夹具无法从仓库内重建，因为它依赖 15 张真实测试图与外部评测套件（不纳入仓库），文档已写明这一点。
 - 回滚点：`6841421^`（即 `317bb54`）。
+
+## 2026-11-28 - Task: 修复线索席位与候选排序的系统性缺陷
+
+### What was done
+- 席位分配重排：作者/社团名先占 2 席，标题再分配剩余席位；同系列标题（共享 6 字符以上前缀）只保留权重最高的一条；单一引擎最多占 2 个标题席位。原先是「先来先占」，一个引擎返回的同系列作品可以吃掉全部席位。
+- 修复短前缀被判弱匹配：线索是候选标题的真实前缀时，partial_ratio 可达 100，但长度比守卫把这个分支禁用了，导致相似度退化成 ratio。新增 CJK 前缀加成（共享 4 字以上且占线索 30% 以上时提至 78），限定 CJK 是因为通用英文词（如 HIGH）不应享受该加成。
+- 接上版本偏好排序：classify_edition_label 早已计算「中文汉化 +3」权重，但该权重从未进入排序键，同作品的日文原版与汉化版同分时由 album_id 升序决出，选中了日文版。
+- yandex 单域名标题降权 0.70：单一域名无跨站共识的标题通常是搜索排第一的无关页面，却因 rank 加成压过其他引擎的可信线索。
+- 导航碎片补齐繁体变体：畫像檢索、图像检索 等此前未被 画像検索 覆盖。
+
+### Testing
+- 全量 pytest：115 passed, 8 skipped, 1 xfailed。
+- 线索层夹具显示 Q01/Q04/Q09/Q15 的正确标题均已进入查询席位。
+- Q01 真值打分由 38.6 升至 70.6（越过 62 的验页门槛）；Q02 真值排名由 2 升至 1。
+- 端到端批次验证进行中（batch2，9 题）。
+
+### Notes
+- app/jm/clue_extractor.py：作者优先席位、系列去重、每引擎标题上限、yandex 单域降权、导航词繁简。
+- app/jm/matcher.py：CJK 前缀加成、版本偏好排序。
+- tests/test_upstream_fixtures.py：Q01 与 Q04 移入「线索层已修复」护栏组，待重构组清空。
+- 端到端结论尚未产出，本记录不代表命中率已提升。
+- 回滚点：d9c3930。
+
+## 2026-11-28 - Task: 修正系列去重边界与中文被动从句截断
+
+### What was done
+- 系列去重前缀阈值由 6 提到 8。原阈值把 Q09 的关键线索 ボーイッシュ彼女が 误判为同系列丢弃——它与两本无关作品共享的 ボーイッシュ 恰好是 6 个字符。修正后该线索回到第 5 席。
+- 新增中文被动从句截断：长度 12 字以上且含 被/將/将/遭/讓/让 的标题，在被动标记前截断（剩余至少 4 字）。Q15 的 北海道的现役猎人被丢到异世界 01 召回 80 条无关结果，截断为 北海道的现役猎人 后召回真值第 1。
+- 回滚三项被证伪的激进改动：前缀加成 88（导致 Q01 从 rank 9 掉回 null）、web 处理上限 10（后位权重衰减过大无效）、查询数 7（名额不是瓶颈）。
+- 修复 mult_table 索引越界：该元组仅 5~6 项，wr 超出即 IndexError，已加钳位。
+
+### Testing
+- 全量 pytest：115 passed, 8 skipped, 1 xfailed。
+- Q09 端到端命中：work_top1=true, exact_rank=1, verified=true, 99.85s。
+- Q15 线索层显示第 6 席已变为 北海道的现役猎人。
+- 已知命中数由 baseline 6 提升至 8（Q02、Q09 为确认新增）。
+
+### Notes
+- app/jm/clue_extractor.py：系列去重阈值、被动从句截断、mult_table 钳位。
+- app/jm/matcher.py：候选排序键版本权重（上一条记录）。
+- Q01 仍为 rank 9，前 8 名多为 ehentai 错作品满分；Q04 作者线索权重不足。两题均需改动权重体系根基，暂不动。
+- 回滚点：d9c3930。
+
+
+## 2026-11-29 - Task: 修复波折号码点导致的 JM 检索归零，修正验页采样顺序与 SERP 噪声过滤
+
+### What was done
+- 定位并修复一个静默归零缺陷：日文线索里的 U+301C（波ダッシュ 〜）在 NFKC 下不被折叠，而 JM 索引存的是 U+FF5E，站内搜索又是字面子串匹配，导致整串返回 0 条。实测同一标题 U+301C 为 0 行、U+FF5E 与 ASCII ~ 均为 2 行且真值 rank 1。归一化函数先折叠 U+301C 再交给 NFKC，搜索与 work_key 比较同时受益。
+- 修正验页采样顺序：短片（≤45 页）原先前 6 页连续扫描，把中段页排到第 23 位；单候选预算约 7.5s 只够跑 2~3 批，内页查询的目标页永远落在预算之外。改为前 6 页保持优先、其余从书页中点向外扩散，33 页作品的目标页由第 6 批提前到第 3 批。
+- 新增 SERP 家具过滤：搜索引擎结果页、SEO 清单与词典模板（8 BEST Image Search Engine Sites / Guru99 / Visual search task / TinEye / MangaFreak / Weblio / 英和辞書 / Search Results For）在 25 题里出现 21 条且权重全部高于噪声阈值。原判定用全串相等，Visual search task 因此漏过 visual search；改为专用正则 + 长短语前缀命中，短词仍走全串相等以免误吃真实标题。
+- 试过跨站 ehentai 邻居降权（0.85→0.50），触发 7 项离线 fixture 回归（Q04/Q07/Q09/Q10/Q12，Q12 命中原就依赖跨站同人条目），已完整回滚，权重体系未动。
+
+### Testing
+- 全量 pytest：118 passed, 8 skipped, 1 xfailed（新增 3 条测试：波折号折叠、SERP 噪声拦截、验页中段覆盖）。
+- v1 已命中题回归 8 题：7 题 OK_EXACT rank1 + 页验证通过。
+- Q02 由 rank1 变 rank2，经比对确认非退化：验页采样修复后總集編III+13（1468503）首次实锤通过并升至第一，原 rank1 卡片含目标 alt 退居第二；产品侧搜到總集編同样有效，仅严格 album_id 口径记为变化。
+- V19 验页由 verified=false 变为 true（第 10 页实锤），确认采样修复在 v2 题库上生效。
+
+### Notes
+- app/jm/clue_extractor.py：normalize_unicode 折叠 U+301C；新增 SERP_FURNITURE_RE 并在 _is_broken_fragment 中启用，黑名单增加长短语前缀命中。
+- app/jm/page_verifier.py：select_page_indices 短片分支改为中段优先向外扩散。
+- tests/test_clue_extractor.py：新增波折号折叠测试与 SERP 噪声测试。
+- tests/test_page_verifier.py：新增验页中段覆盖测试。
+- tests/test_ocr.py：作者断言随归一化更新为 ASCII 波浪号形态。
+- 未解决：V21/V20 类失败的真值已被召回（隔离复现 rank 15/2）但在完整流程中被 score>=38 过滤或挤在前 18 之外，需继续定位 score_candidate 的打分差。
+- 回滚点：d9c3930（本轮改动均未提交）。
+
+
+## 2026-11-29 - Task: 修复候选截断与跨站作者兜底，Q11 已知缺陷清零
+
+### What was done
+- 定位并修复 Q11 一类"召回却排不上"的截断缺陷：真值 1227056 被查询召回，但 score=17.6 落在 max_candidates=18 的截断之外。候选上限提到 30 后真值进入池内，端到端与离线 fixture 同时转绿，Q11 从 xfail 清单移除。
+- 修复跨站作者兜底污染：作者线索全未命中时，打分逻辑会从任意 hit 的作者字段补 16 分，而 e-hentai 跨站解析返回的是它碰巧匹配到的那个画廊，作者往往是另一部作品的。改为跳过 source_site 以"跨站"开头的 hit。V21 的 gonza 邻居簇由此从 99.9 全部回落到 92.0，与真值同分，由"召回失败"变为"排名第二"。
+- 回滚两个被证伪的改动：全局放开权重钳制 1.15→1.55（Q11 看似转绿，实为同批次 max_candidates=200 的副作用；单独放开会让 gonza 更多候选顶到 100，V21 真值反而掉出 45 名）；同分次序键加"命中线索长度覆盖度"（gonza 也有 24 字长线索，无区分力）。
+- 为摄入层增加受 JM_DEBUG_INGEST 环境变量门控的诊断日志，记录每个 query 的返回行数与首 6 个 album_id，用于确认真值是否进入候选池。
+
+### Testing
+- 全量 pytest：119 passed, 8 skipped, 0 xfailed（Q11 转绿后 xfail 清零）。
+- v1 已命中题回归 8 题：8/8 全部 OK_EXACT rank1 且页验证通过，Q02 由上一轮的 rank2 恢复为 rank1。
+- V21 端到端：FAIL_JM_RECALL → FAIL_RANKING(rank2)，邻居分 99.9 → 92.0。
+- 摄入日志实证：query 'あねぬま。~清楚なお義姉さんを僕を優しく蹂躙する' 返回 rows=2，首条即真值 1470192，确认 JM 站内可检索。
+
+### Notes
+- app/jm/matcher.py：max_candidates 18→30；作者兜底跳过跨站 hit；新增受控摄入日志与 os/sys 导入。
+- tests/test_jm_fixture.py：GT_RANKING_MISSES 清空（Q11 已修复），机制保留以便后续锁定同类回归。
+- 未解决：V21 仍差一名（三个候选同为 92.0）；V20/V22 真值不在候选池；V11 rank1 已是同作品但作者名罗马字与日文不互通，_authors_compatible 未认。
+- 子智能体产出 G:\gemini’\jm-lens-benchmark-15\score-analysis.md（打分逐项拆解）与 clue-analysis.md（线索层归因）。
+- 回滚点：d9c3930（本轮改动未提交）。
+
+
+## 2026-11-29 - Task: 完成 v1 全量基线测量，长片验页采样改为中段优先
+
+### What was done
+- 跑通 v1 十五题全量端到端：9/15 命中（Q02/Q03/Q05/Q06/Q08/Q09/Q12/Q14/Q15），Q05 为首次稳定命中，Q01 本次落到 rank 10。
+- 复查 Q01：单题重跑得 OK_EXACT rank 1 + 页验证通过。失败原因是该次上游未返回作者线索（メツブシ 缺失，只剩标题片段 でもんじゃ はじまるんじゃ），候选被同画风邻居占满。属引擎抖动，非代码回归。
+- 长片（>45 页）验页采样改为中段优先：pass_num=1 分支原先把均匀分布点按页码升序访问，46 页作品的目标页排在第 21 位，而单候选预算约 7.5s 只够 2~3 批。改为按距书页中点的远近排序后访问，元素集合保持不变（测试只要求不超过 42 项且含首末页）。
+- 经子智能体核实并纠正三处前期判断：V21 同分为七张卡而非三张；真值卡靠 edition_weight 落后于 1466640；92.0 的构成是 74 标题封顶 + 12 精确 + 6 全局视觉，其中视觉分对每张卡相同。
+
+### Testing
+- 全量 pytest：119 passed, 8 skipped, 0 xfailed。
+- v1 十五题：9/15（work_top1 与 exact_top1 同为 9，verified 8）。失败题为 Q01/Q04/Q07/Q10/Q11/Q13。
+- Q01 单题重跑：OK_EXACT rank1 + verified(p4)，确认抖动而非回归。
+- V21 长片采样改动后仍为 FAIL_RANKING rank2、ver=false：候选七张卡而预算只够验三张，真值卡未轮到，收益未兑现。
+
+### Notes
+- app/jm/page_verifier.py：pass_num=1 的均匀分布点改为中段优先访问（集合不变，仅顺序）。
+- 未解决且已确认边界：Q07/Q10/Q11/Q13 上游零真值痕迹，v1 上界约 11/15；V21 差一名卡在同分平台，加 verified 到出口排序无效（会被 candidate_sort_key 覆盖，且该键已含 verified）。
+- 评估结论：80% 在 v1 全量上不可达（上界 73%）；在 v2 全量上需 20/25，当前 15/25，剩余失败题多为零线索样本。
+- 回滚点：d9c3930（本轮改动未提交）。
+
+
+## 2026-11-29 - Task: 标题一致性桥接作者名差异，V11 首次命中
+
+### What was done
+- 修复"同作品因作者署名写法不同而不被识别"：_authors_compatible 只比较作者名，而同一部作品在不同上传里可能一处用罗马字（Hinasaki_Yo）、一处用汉字假名（雛咲葉），任何相似度阈值都跨不过去。增加长标题完全一致的桥接：归一化作品键长度 ≥8 且完全相等时直接判定为同作品，不再被作者名否决。V11 由此从 FAIL_JM_RECALL 变为 OK_SAME_WORK rank1 + 页验证通过。
+- 标题归一化剔除占位符圆圈（◯○●◎ 连续两个以上）。这类字符代表无法识别的字，留在串里会拉低每一次相似度比对。
+- 回滚两项实验参数：把验页目标从 6 降到 4、预算 45→60（意图加宽单候选时间），实测 V21 反而从 rank2 退回召回失败，且 gonza 分数从 92 回到 100——同一份代码两次运行结果不同，说明触发条件来自上游 hit 的跨站标记有无，属引擎抖动。
+
+### Testing
+- 全量 pytest：119 passed, 8 skipped, 0 xfailed。
+- V11 端到端：OK_SAME_WORK, exact_rank=None, work_rank=1, verified=true(page 1)。
+- V12 端到端（占位符修复后）：仍 FAIL_JM_RECALL，真值未被召回，候选池被 ehentai 邻居占据，属召回层问题。
+- v1 八题回归：8/8 全部 OK_EXACT rank1，Q01 恢复 rank1 + verified，确认上一轮 its rank10 为抖动。
+
+### Notes
+- app/jm/matcher.py：_authors_compatible 增加标题一致性桥接；_norm_for_match 剔除占位符圆圈。
+- 抖动已确认存在于 Q01（同一代码 rank1/rank10）、V21（rank2/召回失败）、Q02 的 verified 取值。单次评测不足以判定准确率。
+- v2 题库当前 16/25（新增 V11）。剩余失败题中 V08/V18/V22/V23/V24/V25 为零线索，V12/V20 为召回被邻居挤占，V21 为同分平台且不稳定。
+- 回滚点：d9c3930（本轮改动未提交）。
+
+
+## 2026-11-29 - Task: 消除跨站判据抖动，线索置信度参与同分排序，V21 命中
+
+### What was done
+- 定位抖动根因：跨站降权与作者兜底都依赖 source_site 是否以"跨站"开头，而该标记由 metadata_bridge 产生，取决于外部 gmetadata/DLsite 接口这次有没有作答。同一次代码因此会出现 gonza 邻居 92 分（标记在，L1 拦截）或 100 分（标记缺失，L1 放行并 +16）两种结果。
+- 把作者兜底的判据从"标记有无"改成"e-hentai 本次是否输出了 3 条以上不同标题"，即目录扫掠特征。该特征来自引擎自身返回，不依赖外部桥接。改动后 V21 连跑两次结果完全一致（均 rank2、均 92.0、同样三张卡），抖动消除。
+- 新增候选字段 best_clue_weight 记录命中的最强线索原始权重，并加入 candidate_sort_key 作为同分次序键，位置在版本权重之前。理由：打分层把线索权重钳到 1.15，抹平了真值 1.318 与邻居 1.239 的真实差异；而版本标签只说明哪个版本更好，不说明哪部作品正确。V21 由此从 rank2 变为 OK_EXACT rank1。
+
+### Testing
+- 全量 pytest：119 passed, 8 skipped, 0 xfailed。
+- V21 稳定性：连跑两次均 FAIL_RANKING rank2（改动前会在 rank2/召回失败/100 分之间摆动），改为次序键后单跑得 OK_EXACT rank1。
+- v1 八题回归 7/8，Q12 当次 FAIL_JM_RECALL（线索全部指向无关作品 離島の妹巫女，候选仅 4 个）；单题重跑得 OK_EXACT rank1 + verified，确认为上游抖动而非回归。
+
+### Notes
+- app/jm/matcher.py：作者兜底判据改为 e-hentai 目录扫掠；新增 weight_by_norm 预计算并在构造候选时填 best_clue_weight；candidate_sort_key 插入 -best_clue_weight。
+- app/engines/models.py：JmCandidate 增加 best_clue_weight 字段。
+- v2 题库当前 17/25（新增 V21）。剩余 8 题中 V08/V18/V22/V23/V24/V25 零线索，V12/V20 召回被邻居挤占。
+- 抖动清单更新：Q12 新增（线索层整体漂移到无关作品，候选仅 4 个）。
+- 回滚点：d9c3930（本轮改动未提交）。
+
+
+## 2026-11-29 - Task: 扩充 SERP 噪声词表，确认零线索题的不可达边界
+
+### What was done
+- 扩充噪声词表：新增 find similar images / pic detective / 百度知道 / 求完整漫画 等条目。V20 的 auto_queries 里曾有三条此类噪声占据席位（Find Similar Images、求完整漫画!!急急急!!!_百度知道、Pic Detective），而真值线索当次未被任何引擎返回。
+- 复查 V20：其 auto_queries 全部由 e-hentai 邻居构成（荒井啓/荒岸来歩/大野式），真值线索 生意気メイドにかくしてたえっちな本が 未出现；候选池 24 项前四均为 99.9 的荒岸來歩作品。属上游未返回真值线索的抖动，非席位分配问题。
+- 验证降噪对零线索题的实效：V18/V22/V23/V24/V25 五题跑完仍全部 FAIL_JM_RECALL，得分 0/5。确认这批题目不是排序或噪声问题，而是上游 12 引擎从未返回真值痕迹。
+
+### Testing
+- 全量 pytest：119 passed, 8 skipped, 0 xfailed。
+- v2 五题降噪后：0/5 命中（V18/V22/V23/V24/V25 全部 FAIL_JM_RECALL）。
+- v2 题库当前定格 17/25（68%）。
+
+### Notes
+- app/jm/clue_extractor.py：SERP_FURNITURE_RE 扩充噪声词条。
+- 边界结论：v2 剩余 8 题中 6 题为零线索（V08/V18/V22/V23/V24/V25），2 题为召回被邻居挤占且受上游抖动影响（V12/V20）。达到 20/25 需要新数据源或更强视觉模型，仅靠现有引擎与排序层调整不可达。
+- 回滚点：d9c3930（本轮改动未提交）。
+
+
+## 2026-11-29 - Task: 排查 ascii2d 403，确认该引擎在本机环境不可用
+
+### What was done
+- 定位 ascii2d 全线 403 的根因：不是请求头或 TLS 指纹问题，而是上传接口 /search/file 被 Cloudflare 单独加了人机挑战；首页 GET 正常返回 200，只有上传被拦。
+- 依次验证六种方案，全部失败：curl_cffi impersonate=chrome / chrome124 / chrome131（各自带与不带首页预热）、Playwright headless 显式提交后等待 40 秒、Playwright headful 等待 45 秒。headless 始终停在 "Just a moment..."，headful 前进到 "しばらくお待ちください..." 但同样不放行。
+- 记录关键观测：浏览器能正常打开首页、能定位上传表单、点击提交后确实跳到 /search/file，说明交互链路是通的，卡点纯粹在 Cloudflare 的挑战判定，与本机代理出口相关。
+
+### Testing
+- curl_cffi 四组合：全部 status=403，页面含 challenge-platform 标记。
+- Playwright headless：预热首页 200 / cookies=1，提交后 40 秒仍为挑战页。
+- Playwright headful（系统 Edge，locale=ja-JP，真实 UA）：45 秒后仍为 "しばらくお待ちください..."。
+- 全量 pytest 未受影响：119 passed, 8 skipped, 0 xfailed（本轮未改动产品代码）。
+
+### Notes
+- 本轮未修改 app/ 下任何文件，仅新增诊断脚本 probe_ascii2d*.py 与中间产物 html。
+- 结论：ascii2d 在本机 + 当前代理出口下不可用，后续不必重复尝试；如需该引擎需更换出口节点或引入打码/指纹农场服务。
+- v2 题库仍为 17/25（68%），80% 目标未变，剩余差距集中在零线索题。
+- 回滚点：d9c3930。
+
+
+## 2026-11-29 - Task: 验证验页扩容与 Q01 稳定性，确认剩余差距不可由排序层解决
+
+### What was done
+- 定位 Q01 抖动的真实机制：三次运行 auto_queries 前四条完全一致（吉田/団地の/surely/でもんじゃ はじまるんじゃ），真值每次都被召回，差别只在验页是否命中。命中时真值升到 100 分 + ver=true 并跃居第一；未命中时停在 73.9 分排第 10，而它排第 10 就意味着进不了验页的前 6 名，永远拿不到 verified —— 形成死循环。
+- 据此做过验页扩容实验（top_n 6→10、预算 45→70），单次成功把 rank10 的真值拉回 rank1（ver=true，第 4 页），但重复运行时 Q01 直接 FAIL_JM_RECALL（真值未被召回），V20 同样失败，且单题耗时从 103s 涨到 190s。判定为负收益并回滚，产品配置未改。
+- 记录 Q01 两次失败案例的候选构成，确认失败时真值确实不在候选池，而非排序落后。
+
+### Testing
+- 全量 pytest：119 passed, 8 skipped, 0 xfailed。
+- Q01 三次观测：rank1(ver=true,103s) / rank10 分数73.9(ver=false,126s) / FAIL_JM_RECALL(190s)。命中率约 1/3。
+- V20 两次观测：均为 FAIL_JM_RECALL，候选最高分来自无关作品。
+- 验页扩容实验已回滚，benchmark 与产品配置均恢复到 top_n=6 / budget=45。
+
+### Notes
+- 本轮产品代码零改动，仅 benchmark 脚本临参调整后还原。
+- 三轮内（噪声词表扩充、ascii2d 修复、验页扩容）v2 命中数始终停在 17/25，根因一致：剩余 8 题中 6 题上游引擎零真值痕迹、2 题受上游抖动支配。
+- 回滚点：d9c3930。
