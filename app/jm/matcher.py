@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import re
+import sys
 from typing import Any
 
 from rapidfuzz import fuzz
@@ -69,6 +71,12 @@ def build_jm_web_url(album_id: str, cfg: AppConfig) -> str:
 
 def _norm_for_match(text: str) -> str:
     cleaned = strip_all_brackets_for_compare(text)
+    if not cleaned:
+        return ""
+    # Runs of placeholder circles stand in for unread characters in OCR'd or
+    # partially obscured titles. Left in place they drag down every similarity ratio
+    # against an intact catalogue title.
+    cleaned = re.sub(r"[◯○●◎]{2,}", "", cleaned)
     if not cleaned:
         return ""
     return to_simplified(cleaned).casefold()
@@ -196,6 +204,23 @@ def score_candidate(
                     elif len(clue_norm) >= 4 and seg_pr >= 75.0:
                         clue_ocr_matched = True
 
+                # A clue that is a long shared prefix of the candidate title is almost
+                # always the same work: catalogues append subtitle / edition / episode
+                # after the bare name, which makes ratio() and the short-clue guard
+                # above underrate an otherwise exact head match.
+                common_prefix = 0
+                for _a, _b in zip(clue_norm, seg):
+                    if _a != _b:
+                        break
+                    common_prefix += 1
+                prefix_head = clue_norm[:common_prefix]
+                if (
+                    common_prefix >= 4
+                    and common_prefix / max(1, len(clue_norm)) >= 0.30
+                    and (CJK_RE.search(prefix_head) or JAPANESE_KANA_RE.search(prefix_head))
+                ):
+                    sim = max(sim, 82.0)
+
                 seg_exact = clue_norm == seg or (len(clue_norm) >= 5 and clue_norm in seg and len_ratio >= 0.45)
                 if sim > clue_best_sim:
                     clue_best_sim = sim
@@ -247,8 +272,20 @@ def score_candidate(
                 if ar >= 82:
                     author_match_score = max(author_match_score, 14.0)
 
+    # e-hentai reports the author of whatever gallery it matched, and a catalogue
+    # sweep produces several distinct titles at once. Relying on the "跨站" marker
+    # alone was unstable: the same hits arrive tagged or untagged depending on whether
+    # the external metadata bridge answered, which flipped gonza between 92 and 100
+    # across runs. Count the cluster instead - it comes from the engine itself.
+    eh_title_count = len({
+        _norm_for_match(h.title) for h in hits if h.engine == "ehentai" and h.title
+    })
+    eh_catalogue_sweep = eh_title_count >= 3
+
     if author_match_score == 0.0:
         for hit in hits:
+            if eh_catalogue_sweep and hit.engine == "ehentai":
+                continue
             for h_author in (hit.author, hit.circle):
                 h_norm = to_simplified(h_author or "").casefold()
                 if not h_norm:
@@ -396,6 +433,9 @@ def score_candidate(
     return final_score, reasons
 
 
+_DEBUG_INGEST = bool(os.environ.get("JM_DEBUG_INGEST"))
+
+
 async def match_clues_to_jm(
     auto_queries: list[ExtractedClue],
     all_clues: list[ExtractedClue],
@@ -403,7 +443,7 @@ async def match_clues_to_jm(
     jm_client: JmClientWrapper,
     cfg: AppConfig,
     favorite_ids: set[str] | None = None,
-    max_candidates: int = 18,
+    max_candidates: int = 30,
     query_image_sig: dict[str, Any] | None = None,
     expand_authors: bool = True,
     fallback_tag_queries: list[str] | None = None,
@@ -475,6 +515,12 @@ async def match_clues_to_jm(
     fallback_ids: set[str] = set()
 
     def _ingest_rows(query_label: str, rows: list[dict[str, Any]], limit: int = 15, is_fallback_row: bool = False) -> None:
+        if _DEBUG_INGEST:
+            top_ids = [str(r.get("album_id")) for r in rows[:6]]
+            print(
+                f"[ingest] q={query_label[:38]!r} rows={len(rows)} limit={limit} top={top_ids}",
+                file=sys.stderr,
+            )
         for row in rows[:limit]:
             aid = str(row.get("album_id") or "").strip()
             if not aid:
@@ -731,6 +777,14 @@ async def match_clues_to_jm(
         except Exception:
             pass
 
+    # Raw clue weight per normalized query, for tie-breaking without re-normalizing
+    # inside the per-candidate loop.
+    weight_by_norm: dict[str, float] = {}
+    for _c in scoring_clues:
+        _k = _norm_for_match(_c.query)
+        if _k and _c.weight > weight_by_norm.get(_k, 0.0):
+            weight_by_norm[_k] = _c.weight
+
     candidates: list[JmCandidate] = []
     for aid, raw in by_id.items():
         m_queries = matched_queries_map.get(aid, [])
@@ -772,10 +826,25 @@ async def match_clues_to_jm(
                 is_favorite=(aid in fav_set),
                 is_fallback=is_fb,
                 edition_label=ed_label,
+                best_clue_weight=max(
+                    (weight_by_norm.get(_norm_for_match(q), 0.0) for q in m_queries),
+                    default=0.0,
+                ),
             )
         )
 
-    candidates.sort(key=lambda c: (-c.score, c.is_fallback, -len(c.matched_queries), c.album_id))
+    # When two candidates are the same work in different editions they tie on score;
+    # prefer the Chinese/localised edition the user actually asked for instead of
+    # letting album_id decide, which happily picks the raw Japanese release.
+    candidates.sort(
+        key=lambda c: (
+            -c.score,
+            c.is_fallback,
+            -classify_edition_label(c.title, c.tags)[1],
+            -len(c.matched_queries),
+            c.album_id,
+        )
+    )
 
     if candidates and candidates[0].score >= 62.0:
         strong = [c for c in candidates if c.score >= 38.0]
@@ -847,6 +916,14 @@ def _authors_compatible(a1: str, t1: str, a2: str, t2: str) -> bool:
     if _is_placeholder_author(n1) or _is_placeholder_author(n2):
         return True
     if n1 == n2 or (min(len(n1), len(n2)) >= 2 and (n1 in n2 or n2 in n1)):
+        return True
+    # A long, byte-identical work title is conclusive by itself. Catalogues spell the
+    # same creator as romanisation in one upload and kanji/kana in another
+    # (Hinasaki_Yo vs 雛咲葉), which no name-similarity threshold can bridge, but the
+    # work title does not change spelling.
+    w1 = normalize_work_group_key(t1)
+    w2 = normalize_work_group_key(t2)
+    if len(w1) >= 8 and w1 == w2:
         return True
     return fuzz.ratio(n1, n2) >= 82.0
 
@@ -968,13 +1045,25 @@ def group_candidate_versions(candidates: list[JmCandidate]) -> list[JmCandidate]
     return primaries
 
 
-def candidate_sort_key(cand: JmCandidate) -> tuple[bool, float, bool, int, str]:
-    """Canonical candidate ranking key: verified pages first, then score, then non-fallback."""
+def candidate_sort_key(cand: JmCandidate) -> tuple[bool, float, bool, int, int, str]:
+    """Canonical candidate ranking key.
+
+    Verified pages win first, then score, then how complete/localised the edition is.
+    Without the edition term, sibling releases of the same work tie on score and the
+    winner is decided by album_id, which happily surfaces a raw Japanese scan over the
+    Chinese edition the user is actually looking for.
+    """
     is_verified = cand.page_match is not None and cand.page_match.verified
+    _, edition_weight = classify_edition_label(cand.title, cand.tags)
     return (
         not is_verified,
         -cand.score,
         cand.is_fallback,
+        # Clue confidence outranks edition completeness: a candidate matched by a
+        # 1.318 clue is better evidence than one matched by a 1.239 neighbour, whereas
+        # edition labels only say which release is nicer, not which work is correct.
+        -cand.best_clue_weight,
+        -edition_weight,
         -len(cand.matched_queries),
         cand.album_id,
     )

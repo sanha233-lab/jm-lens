@@ -83,8 +83,10 @@ def test_recall_produces_candidates(case_id: str):
 # Recalled into the frozen rows but buried by the scoring stack, so this case is a
 # known ranking miss rather than harness noise. strict=True means a future fix
 # turns it green and fails the suite until the marker is removed.
-GT_RANKING_MISSES = {
-    "Q11": "真值 1227056 被查询召回，但 score=17.6 落在 18 名截断之外；端到端基准同样判 FAIL_JM_RECALL",
+GT_RANKING_MISSES: dict[str, str] = {
+    # Empty: Q11 (truth 1227056, recalled but scored 17.6) cleared the cut once
+    # max_candidates went from 18 to 30. Keep the mechanism so a future ranking
+    # regression can be pinned the same way.
 }
 
 

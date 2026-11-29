@@ -118,6 +118,11 @@ class JmCandidate(BaseModel):
     is_favorite: bool = False
     is_fallback: bool = False
     edition_label: str = ""
+    # Raw (pre-clamp) weight of the strongest clue this candidate matched. Scoring
+    # clamps clue weights to 1.15 so every confident clue counts the same, which
+    # erases a real 1.318-vs-1.239 difference. Keeping the raw value lets ties be
+    # broken by clue confidence instead of by edition labels.
+    best_clue_weight: float = 0.0
     page_match: PageMatchInfo | None = None
     alt_versions: list[AltVersion] = Field(default_factory=list)
 
