@@ -52,16 +52,15 @@ def test_resolved_case_keeps_ground_truth_author(case_id: str, author: str):
 # Upstream did return the right title for these cases, but the scoring stack still
 # buries it under same-series cross-site noise. strict=True means a future fix
 # turns these green and fails the suite until the marker is removed.
-PENDING_CASES = {
-    "Q01": "でもんじゃ",
-    "Q04": "VictimGirls",
-}
+PENDING_CASES: dict[str, str] = {}
 
 
 # The clue layer is already fixed for these: the upstream title now reaches a
 # query slot. They still fail end-to-end, so the remaining blocker sits further
 # downstream (JM recall / candidate ranking), not here.
 CLUE_LAYER_FIXED_CASES = {
+    "Q01": "でもんじゃ",
+    "Q04": "VictimGirls",
     "Q09": "ボーイッシュ彼女",
     "Q15": "北海道の猟師",
 }
@@ -72,6 +71,7 @@ def test_upstream_correct_title_reaches_query_slots_downstream_blocked(case_id: 
     assert needle in _query_blob(case_id), f"{case_id}: 线索层回归，正确标题再次被挤出"
 
 
+@pytest.mark.skipif(not PENDING_CASES, reason="all clue-layer cases fixed")
 @pytest.mark.xfail(strict=True, reason="评分体系待重构：正确线索被同源跨站噪音压制")
 @pytest.mark.parametrize("case_id,needle", sorted(PENDING_CASES.items()))
 def test_upstream_correct_title_reaches_query_slots(case_id: str, needle: str):
