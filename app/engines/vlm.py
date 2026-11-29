@@ -75,7 +75,10 @@ def _build_openai_payload(model: str, prompt: str, img_b64: str | None = None) -
         "model": model or "gpt-4o-mini",
         "messages": [{"role": "user", "content": content}],
         "temperature": 0.15,
-        "max_tokens": 900,
+        # Reasoning models bill their chain of thought against this same budget. At
+        # 900 the thinking alone sometimes consumed it all, returning an empty
+        # content with finish_reason=length, which surfaced as an empty VLM result.
+        "max_tokens": 2500,
     }
 
 
