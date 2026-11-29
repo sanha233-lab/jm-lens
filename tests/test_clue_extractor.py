@@ -422,6 +422,49 @@ def test_yandex_bilingual_romaji_cjk_split_and_google_lens_jp_author():
     assert "きょくちょ" in by_q and by_q["きょくちょ"].kind == "author"
 
 
+def test_broken_fragment_rejects_serp_furniture():
+    """SERP furniture arrives with the same weight across unrelated queries.
+
+    "Visual search task" slipped through because the blacklist compared the whole
+    string against the phrase "visual search". These rows occupied real clue slots
+    in 7 of 25 benchmark cases.
+    """
+    from app.jm.clue_extractor import _is_broken_fragment
+
+    for noise in (
+        "8 BEST Image Search Engine Sites",
+        "Guru99",
+        "Visual search task",
+        "TinEye Reverse Image Search",
+        "MangaFreak",
+        "Search Results For 'YO",
+        "英語「japanese」の意味・読み方・表現",
+    ):
+        assert _is_broken_fragment(noise), noise
+
+    for good in (
+        "あねぬま。~清楚なお義姉さんを僕を優しく蹭躡",
+        "生意気メイドにかくしてたえっちな本が",
+        "姉活マッチング",
+    ):
+        assert not _is_broken_fragment(good), good
+
+
+def test_normalize_unicode_folds_wave_dash_variants():
+    """JM's index stores U+FF5E; clue text scraped from JP pages often carries U+301C.
+
+    NFKC folds U+FF5E down to ASCII '~' but leaves U+301C untouched, so a title
+    lifted from a web snippet used to search JM with zero rows even though the
+    album existed and matched exactly.
+    """
+    from app.jm.clue_extractor import normalize_unicode
+
+    wave_dash = "あねぬま。〜清楚なお義姉さん"
+    fullwidth_tilde = "あねぬま。～清楚なお義姉さん"
+    assert normalize_unicode(wave_dash) == normalize_unicode(fullwidth_tilde)
+    assert normalize_unicode("A〜B") == "A~B"
+
+
 
 
 

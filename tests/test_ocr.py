@@ -23,7 +23,8 @@ def test_extract_ocr_clues_from_lines_filters_ui_and_extracts_entities():
     hits = extract_ocr_clues_from_lines(lines)
     titles = [h.title for h in hits]
     assert "神聖騎士狄安娜的墮落" in titles
-    assert any(h.author == "い〜どぅ〜" for h in hits)
+    # normalize_unicode folds U+301C to ASCII '~' so JM's literal substring search matches.
+    assert any(h.author == "い~どぅ~" for h in hits)
     assert "神聖騎士 狄安娜" in titles
     assert "狄安娜" in titles
     assert all(bad not in titles for bad in ("23:19", "左右閱讀", "章節", "2 — 30"))

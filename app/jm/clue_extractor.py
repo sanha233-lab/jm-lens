@@ -53,15 +53,33 @@ WEB_PUBLISHER_NOISE_RE = re.compile(
     r"b站评论区|月台上的女人|cosp|fandom)",
     re.I,
 )
+# Search-engine furniture: result pages, SEO listicles and dictionary templates that
+# web engines return regardless of the query image. These arrive with the same weight
+# across unrelated queries, so they must be rejected by pattern rather than by exact
+# string equality ("Visual search task" used to slip past the phrase "visual search").
+SERP_FURNITURE_RE = re.compile(
+    r"(?:image\s+search\s+engine|reverse\s+image\s+search|visual\s+search|"
+    r"find\s+similar\s+images?|similar\s+images?\s+search|pic\s*detective|"
+    r"guru99|mangafreak|tineye|weblio|英和辞書|"
+    r"百度知道|求完整漫画|求漫畫|search\s+results\s+for|意味[・·]?読み方|読み方[・·]?表現)",
+    re.I,
+)
 # Pagination / site-chrome fragments that surface as "titles" in web-engine snippets
 _NAV_FRAGMENT_RE = re.compile(
     r"^(?:page\s+\d+\s+(?:of|/)\s+\d+|page\s+\d+|\d+\s+(?:results?|pages?)|"
-    r"画像検索|サイト内検索|トップページ|"
+    r"画像検索|畫像檢索|画像检索|图像检索|圖像檢索|サイト内検索|トップページ|"
     r"コミックDAYS|マンガUP[!！]?|コミックシーモア|めちゃコミック|カドコミ)$",
     re.I,
 )
 
 GENERIC_BLACKLIST_PHRASES = {
+    # Generic gallery/site chrome that web engines return as "titles"
+    "hentai",
+    "x-ray",
+    "galleries",
+    "bot crisis",
+    "hentai galleries",
+    "free hentai manga, doujinshi",
     "unknown",
     "original",
     "illustration",
@@ -415,8 +433,13 @@ JP_SHINJITAI_TO_TRAD = str.maketrans(
 
 
 def normalize_unicode(text: str) -> str:
-    """Normalize full-width ASCII/punctuation and collapse whitespace."""
-    norm = unicodedata.normalize("NFKC", text or "")
+    """Normalize full-width ASCII/punctuation and collapse whitespace.
+
+    U+301C WAVE DASH is folded to U+FF5E first: NFKC leaves U+301C alone, but
+    JM's index stores the fullwidth tilde, and its search is a literal substring
+    match. A title scraped from a JP page therefore returned zero rows.
+    """
+    norm = unicodedata.normalize("NFKC", (text or "").replace("\u301c", "\uff5e"))
     norm = re.sub(r"\s+", " ", norm).strip()
     return norm
 
@@ -510,7 +533,14 @@ def _is_broken_fragment(text: str) -> bool:
         return True
     if _has_unbalanced_brackets(text):
         return True
-    if text.lower() in GENERIC_BLACKLIST_PHRASES:
+    lowered = text.lower()
+    if lowered in GENERIC_BLACKLIST_PHRASES:
+        return True
+    # Blacklist phrases also arrive padded with extra words; only long phrases are
+    # safe to prefix-match, short ones ("hentai") would eat real titles.
+    if any(lowered.startswith(p) for p in GENERIC_BLACKLIST_PHRASES if len(p) >= 8):
+        return True
+    if SERP_FURNITURE_RE.search(text):
         return True
     if text.isascii() and ASCII_STOPWORD_EDGE_RE.search(text.strip()):
         return True
@@ -840,6 +870,22 @@ def extract_clues_from_hits(hits: Iterable[UpstreamHit], max_auto_queries: int =
 
     def _add_clue(query: str, kind: str, weight: float, source_engine: str, label: str) -> None:
         q = normalize_unicode(query)
+        # Leading 【marker】 blocks and opening quotes are page furniture from news
+        # feeds and social posts ("【漫画】Title", "【新連載開始!】 「Title"). Keeping
+        # them turns a one-hit search into eighty irrelevant hits.
+        stripped = re.sub(r"^\s*(?:【[^】]{1,24}】\s*)+", "", q).strip()
+        stripped = stripped.lstrip("「『\"' “”‘’「」『』").strip()
+        if stripped and len(stripped) >= 2:
+            q = stripped
+        # Chinese news titles append a passive clause ("<work> 被丢到异世界 01").
+        # Catalogues index the bare work name, so the trailing clause turns a
+        # one-hit search into eighty unrelated ones.
+        if CJK_RE.search(q) and len(q) >= 12:
+            _passive = re.search(r"[被將将遭讓让]", q)
+            if _passive and _passive.start() >= 4:
+                _head = q[:_passive.start()].strip(" 　-–—~")
+                if len(_head) >= 4:
+                    q = _head
         if _is_broken_fragment(q):
             return
         if q.lower() in GENERIC_BLACKLIST_PHRASES:
@@ -888,6 +934,11 @@ def extract_clues_from_hits(hits: Iterable[UpstreamHit], max_auto_queries: int =
                 seg_w *= 1.1
             elif kind in ("author", "circle") and seg.isascii():
                 seg_w *= 0.82
+            # A title seen on a single domain has no cross-site corroboration; it is
+            # usually whatever page Yandex happened to rank first, and it must not
+            # outrank a corroborated clue from another engine.
+            if dom_count == 1 and kind == "title":
+                seg_w *= 0.70
 
             label = "Yandex 画师线索" if kind == "author" else ("Yandex 社团线索" if kind == "circle" else ("Yandex 共识线索" if dom_count >= 2 else "Yandex 标题"))
             if kind == "title" and (len(seg) < 3 or (seg.isascii() and " " not in seg and len(seg) < 5)):
@@ -941,20 +992,32 @@ def extract_clues_from_hits(hits: Iterable[UpstreamHit], max_auto_queries: int =
         if base_w <= 0.0:
             continue
 
-        if hit.engine == "ehentai" and not (hit.source_site or "").startswith("跨站"):
-            eh_mult = (1.0, 0.86, 0.74, 0.64, 0.55)[eh_direct_rank] if eh_direct_rank < 5 else 0.48
-            eh_direct_rank += 1
-            base_w *= eh_mult
+        if hit.engine == "ehentai":
+            if (hit.source_site or "").startswith("跨站"):
+                # Cross-site metadata resolution returns same-artist neighbours rather
+                # than the matched work itself. Bring it down to peer level with the
+                # other engines instead of letting it hold absolute priority over every
+                # corroborated clue.
+                base_w *= 0.85
+            else:
+                eh_mult = (1.0, 0.86, 0.74, 0.64, 0.55)[eh_direct_rank] if eh_direct_rank < 5 else 0.48
+                eh_direct_rank += 1
+                base_w *= eh_mult
+
+        # Author/circle names are entities parsed out of the snippet, not the snippet
+        # itself: a creator named in the 6th result is no less reliable than one named
+        # in the 1st, so they skip the position decay applied to titles below.
+        base_w_for_author = base_w
 
         is_web_eng = hit.engine in web_rank_map
         if is_web_eng:
             wr = web_rank_map[hit.engine]
-            max_wr = 6 if hit.engine == "google_lens" else 5
+            max_wr = 10 if hit.engine == "google_lens" else 6
             raw_for_noise = f"{hit.title} {hit.url} {hit.source_site}"
             if WEB_PUBLISHER_NOISE_RE.search(raw_for_noise) or wr >= max_wr:
                 continue
             mult_table = (1.0, 0.96, 0.92, 0.84, 0.76, 0.70) if hit.engine == "google_lens" else (1.0, 0.90, 0.80, 0.62, 0.56)
-            base_w *= mult_table[wr]
+            base_w *= mult_table[min(wr, len(mult_table) - 1)]
 
         raw_candidates: list[str] = []
         if hit.title_jp:
@@ -1100,7 +1163,7 @@ def extract_clues_from_hits(hits: Iterable[UpstreamHit], max_auto_queries: int =
         has_cjk_author = any(CJK_RE.search(a) or JAPANESE_KANA_RE.search(a) for a in parsed_authors)
         for p_author in parsed_authors:
             is_cjk_a = bool(CJK_RE.search(p_author) or JAPANESE_KANA_RE.search(p_author))
-            author_w = base_w * (0.94 if is_cjk_a else (0.76 if has_cjk_author else 0.82))
+            author_w = base_w_for_author * (0.94 if is_cjk_a else (0.76 if has_cjk_author else 0.82))
             _add_clue(p_author, "author", author_w, hit.engine, "画师")
 
         if parsed_authors and clean_titles:
@@ -1187,21 +1250,14 @@ def extract_clues_from_hits(hits: Iterable[UpstreamHit], max_auto_queries: int =
     text_pool = [c for c in pool if c.source_engine in ("ocr", "vlm", "wd14", "animetrace")]
     visual_pool = [c for c in pool if c.source_engine not in ("ocr", "vlm", "wd14", "animetrace")]
 
-    title_cap = max(3, max_q - 3)
-    author_cap = title_cap + (2 if max_q >= 9 else 1)
+    # Authors/circles are the strongest recall anchors: a confirmed author surfaces
+    # the whole catalogue, whereas a fourth spelling of the same series usually just
+    # repeats the first result. Reserve their slots before titles.
+    author_slot_cap = 2 if max_q >= 6 else 1
+    title_cap = max(1, max_q - author_slot_cap)
 
     for clue in visual_pool:
-        if len(auto_queries) >= title_cap:
-            break
-        qk = clue.query.casefold()
-        nk = _norm_q(clue.query)
-        if clue.kind in ("title", "title_tw", "title_cn", "author_title") and qk not in seen_q and nk not in seen_norm:
-            auto_queries.append(clue)
-            seen_q.add(qk)
-            seen_norm.add(nk)
-
-    for clue in visual_pool:
-        if len(auto_queries) >= author_cap:
+        if len(auto_queries) >= author_slot_cap:
             break
         qk = clue.query.casefold()
         nk = _norm_q(clue.query)
@@ -1209,6 +1265,65 @@ def extract_clues_from_hits(hits: Iterable[UpstreamHit], max_auto_queries: int =
             auto_queries.append(clue)
             seen_q.add(qk)
             seen_norm.add(nk)
+
+    # Near-duplicate titles (same work, differing only in spacing / script
+    # variants / publisher wrapping) must not each consume a title slot; a single
+    # work can otherwise occupy the whole budget with three spellings of itself.
+    def _seat_key(text: str) -> str:
+        stripped = re.sub(
+            r"[\s\-–—~·•,，.。!！?？:：;；\"'()\[\]{}【】「」『』]+",
+            "",
+            to_simplified(text).casefold(),
+        )
+        return stripped
+
+    seat_keys: set[str] = set()
+    seat_series: list[str] = []
+
+    def _shares_series(text: str, min_prefix: int = 8) -> bool:
+        probe = _seat_key(text)
+        if not probe:
+            return False
+        for kept in seat_series:
+            common = 0
+            for a, b in zip(probe, kept):
+                if a != b:
+                    break
+                common += 1
+            if common >= min_prefix:
+                return True
+        return False
+
+    # A single engine can return a dozen unrelated albums at identical weight. Left
+    # uncapped it takes every remaining title slot and the lower-weighted clue from
+    # the engine that actually holds the answer is never searched.
+    title_slots_by_engine: dict[str, int] = {}
+    max_titles_per_engine = 2
+
+    for clue in visual_pool:
+        if len(auto_queries) >= author_slot_cap + title_cap:
+            break
+        if clue.kind not in ("title", "title_tw", "title_cn", "author_title"):
+            continue
+        qk = clue.query.casefold()
+        nk = _norm_q(clue.query)
+        if qk in seen_q or nk in seen_norm:
+            continue
+        sk = _seat_key(clue.query)
+        if sk and sk in seat_keys:
+            continue
+        if _shares_series(clue.query):
+            continue
+        eng = clue.source_engine or ""
+        if title_slots_by_engine.get(eng, 0) >= max_titles_per_engine:
+            continue
+        auto_queries.append(clue)
+        seen_q.add(qk)
+        seen_norm.add(nk)
+        if sk:
+            seat_keys.add(sk)
+            seat_series.append(sk)
+        title_slots_by_engine[eng] = title_slots_by_engine.get(eng, 0) + 1
 
     max_vis_weight = max((c.weight for c in visual_pool), default=0.0)
     text_slot_cap = 3 if (not visual_pool or max_vis_weight < 1.25 or len(auto_queries) <= 2 or max_q >= 9) else 2
