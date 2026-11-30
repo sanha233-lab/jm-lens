@@ -514,6 +514,24 @@ def _repair_truncated_brackets(text: str) -> str:
     return out
 
 
+def _dedupe_repeated_segment(seg: str) -> str:
+    """Collapse a segment that is just the same text repeated ("X.X", "X X").
+
+    JM matches literal substrings, so a doubled title becomes an unsearchable string
+    even though the single copy would hit. Seen on scraped captions that repeat the
+    work name around a separator. Only exact repetition is collapsed, so ordinary
+    titles that merely contain a separator are untouched.
+    """
+    s = (seg or "").strip()
+    if len(s) < 6:
+        return s
+    for sep in (".", "．", "·", " ", "-", "–"):
+        parts = [p.strip() for p in s.split(sep) if p.strip()]
+        if len(parts) >= 2 and len(set(parts)) == 1:
+            return parts[0]
+    return s
+
+
 def _is_broken_fragment(text: str) -> bool:
     if not text or len(text) < 2 or text.isdigit():
         return True
@@ -1085,6 +1103,7 @@ def extract_clues_from_hits(hits: Iterable[UpstreamHit], max_auto_queries: int =
                     seg = re.sub(r"^[A-Za-z0-9_.-]{3,24}\s+(?=[\u3040-\u30ff\u4e00-\u9fff])", "", seg).strip()
                     seg = re.sub(r"\b[A-Za-z][A-Za-z0-9_-]{2,20}\s*(?:大佬|先生|老师|老師|画师|畫師|作品).*$", "", seg).strip()
                     seg = YANDEX_CJK_SEO_SUFFIX_RE.sub("", seg).strip(" -–—.,!?~·•\"'「」『』")
+                    seg = _dedupe_repeated_segment(seg)
                     if re.match(r"^\s*(?:\([^)]*\)\s*)?[\[\(【]", seg):
                         c_s, a_s, clean_s = strip_doujin_brackets(seg)
                         _collect_creator(parsed_circles, c_s)
