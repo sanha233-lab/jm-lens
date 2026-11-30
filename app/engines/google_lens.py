@@ -52,7 +52,16 @@ async def _query_google_lens_page(page, tmp_path: str, timeout_ms: int) -> tuple
     cam_btn = page.locator('[aria-label="Search by image"], [data-base-lens-url]').first
     if await cam_btn.count():
         await cam_btn.click(timeout=5000)
-        await page.wait_for_timeout(700)
+        # The Lens input menu mounts asynchronously. A fixed 700ms wait intermittently
+        # fired before the "upload a file" entry existed, which surfaced as a missing
+        # upload entry and dropped the whole engine for that run.
+        try:
+            await page.wait_for_selector(
+                'span:has-text("upload a file"), [role="button"]:has-text("upload a file"), input[type="file"]',
+                timeout=6000,
+            )
+        except Exception:
+            pass
 
     upload_trigger = page.locator('span:has-text("upload a file"), [role="button"]:has-text("upload a file")').first
     if await upload_trigger.count():
