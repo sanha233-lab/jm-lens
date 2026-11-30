@@ -1050,11 +1050,22 @@ def extract_clues_from_hits(hits: Iterable[UpstreamHit], max_auto_queries: int =
                 for lat in re.findall(r"\b([A-Za-z][A-Za-z0-9_-]{2,20})\s*(?:大佬|先生|老师|老師|画师|畫師|作品)", repaired):
                     _add_clue(lat, "author", base_w * 0.98, hit.engine, f"{hit.engine} 画师线索")
                     lat_author_found = True
+                # Scraped captions often name the creator as "はまじあき先生" with no
+                # explicit marker. Without this the handle stays glued to the title and
+                # the real author is never searchable. Require adjacency (no space) so
+                # "ブルアカ 先生" does not yield "ブルアカ" as a creator.
+                for cjk_a in re.findall(r"([\u3040-\u30ff\u4e00-\u9fff]{2,12})(?:先生|老师|老師)(?=$|[\s|｜,，])", repaired):
+                    if not _is_broken_fragment(cjk_a) and not _is_noise_bracket(cjk_a):
+                        _collect_creator(parsed_authors, cjk_a)
                 for jp_a in re.findall(r"(?:作者|画师|畫師)\s*[:：]\s*([^\s|,，/｜\[\]()【】#]{2,20})", repaired):
                     if not _is_broken_fragment(jp_a) and not _is_noise_bracket(jp_a):
                         _collect_creator(parsed_authors, jp_a)
 
-                work_str = repaired
+                # Gallery pages glue components with underscores ("Author_Name_作品名").
+                # WEB_TITLE_SPLIT_RE does not split on them, so the whole thing became a
+                # single token that JM could never match; replacing with spaces lets the
+                # real title surface as its own segment.
+                work_str = re.sub(r"_+", " ", repaired)
                 if re.match(r"^\s*(?:\([^)]*\)\s*)?[\[\(【]", work_str):
                     c_b, a_b, clean_b = strip_doujin_brackets(work_str)
                     _collect_creator(parsed_circles, c_b)
