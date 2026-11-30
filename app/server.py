@@ -28,7 +28,11 @@ from app.engines.orchestrator import (
     run_deep_expansion,
     run_upstream_engines,
 )
-from app.engines.vlm import synthesize_clues_with_vlm, test_vlm_connection
+from app.engines.vlm import (
+    synthesize_clues_with_vlm,
+    test_vlm_connection,
+    transliterate_latin_titles,
+)
 from app.engines.wd_tagger import get_wd14_status, start_wd14_download
 from app.image_utils import (
     DEFAULT_USER_AGENT,
@@ -698,6 +702,28 @@ def create_app(
                                     job.emit("engine_done", er.model_dump())
 
                             auto_q2, all_clues = extract_clues_from_engine_results(engine_results, max_auto_queries=10)
+
+                            # JM's index holds Chinese/Japanese titles only, so a romaji or
+                            # English title can never match however accurate it is. The VLM
+                            # text channel can restore the Japanese original (its image
+                            # channel is refused by content moderation). Only long Latin
+                            # titles trigger this, and the helper caps total time at 20s.
+                            _latin_titles = [
+                                c.query for c in auto_q2 if c.query and c.query.isascii()
+                            ]
+                            if _latin_titles:
+                                for _t in await transliterate_latin_titles(_latin_titles, cfg):
+                                    if all(_t.casefold() != c.query.casefold() for c in auto_q2):
+                                        auto_q2.append(
+                                            ExtractedClue(
+                                                query=_t,
+                                                kind="title",
+                                                weight=1.25,
+                                                source_engine="vlm",
+                                                label="英文原名还原",
+                                            )
+                                        )
+
                             job.ocr_lines = _extract_ocr_dialogue_lines(engine_results, all_clues)
                             job.emit(
                                 "clues_ready",
