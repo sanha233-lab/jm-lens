@@ -418,6 +418,31 @@
 - 结论修正：此前预期的 19/25 未达到，实际 17/25（work 口径）。差额来自 V03/V07 的 VLM 拒答；若这两题不丢，结果为 19/25。要达到 80%（20/25）还需再解决 1 个上游识别错误的案例，须依赖能看图/翻译的视觉模型或新数据源。
 - 回滚点：68b0e90。
 
+## 2026-11-30 - Task: 实现英文/罗马音标题的日文还原（VLM 文本通道），全量复测
+
+### What was done
+- 推翻此前"VLM 完全不可用"的判断：被拒的是图像通道与含露骨词的文本，**干净的英文/罗马音标题翻译完全放行**。实测 Cross My Heart → クロス・マイ・ハート、Tsundere Fuuki Iin → ツンデレ風紀委員、Anekatsu Matching → 姉活マッチング（后者为正确意译而非音译）。
+- 新增 transliterate_latin_titles()：仅对长度≥15 且全 ASCII 的标题触发，按 ~ ／ ｜ 等分隔符切段，逐段走纯文本通道还原日文，单段限时 15s、总计限时 30s，并清除中点（クロス・マイ・ハート 在 JM 内零结果，クロスマイハート 命中 rank 1）。
+- 接入主流水线：在 deep 分支生成 auto_q2 之后追加转写结果，权重 1.25、来源标记 vlm。
+- 单独验证：V18 由 FAIL_JM_RECALL 变为 OK_EXACT rank1 verified(83.6s)；V22 由 FAIL_JM_RECALL 变为 OK_EXACT rank1 verified(page 22, 132.2s)。
+- 同时发现基准配置偏差：testbench 的 page_verify_budget_sec=45 比产品默认 75 更严，导致排在候选第 4 位的正确答案分不到时间扫到目标内页；改为产品默认值后 V22 单例即命中。
+- 全量复测（tag=full25c）结果为 exact_top1=17、work_top1=18。
+
+### Testing
+- pytest：119 passed / 8 skipped。
+- 全量 25 例：命中 18（V01 V02 V03 V04 V05 V06 V07 V08 V09 V10 V12 V13 V14 V15 V16 V17 V19 V21）。
+- 与上一轮 full25b（work 17）相比净增 1：V03、V07 回归（本轮 VLM 图像通道恰未拒答），V11 丢失（google_lens 本次未返回那条带下划线的标题）。
+- V18/V22 在全量中未兑现：V18 的 auto_queries 末尾无转写结果（该次 VLM 未响应）；V22 转写成功并得到「姉活マッチング」，但仅排候选第 4 且 ver=false，验证预算被前面的高分候选摊薄。
+- 耗时明显上升：avg 79.45s → 107.30s，p50 91.49s → 121.86s，max 180.86s。
+
+### Notes
+- app/engines/vlm.py：新增 transliterate_latin_titles 与分段/清洗逻辑。
+- app/server.py：deep 分支接入转写结果。
+- 仓库外：run_benchmark_15.py 的 page_verify_budget_sec 由 45 调为产品默认 75。
+- 结论修正：本轮净增 1 分来自 VLM 图像通道恰好未拒答（V03/V07 回归），而非转写功能兑现；转写能力本身已验证可用，但受同一模型抖动制约，尚未转化为稳定得分，且带来约 35% 的耗时增长。
+- 回滚点：7755e11。
+
+
 
 
 
