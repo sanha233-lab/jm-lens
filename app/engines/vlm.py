@@ -300,18 +300,38 @@ def _is_latin_title(text: str) -> bool:
 _LATIN_SEG_SPLIT_RE = re.compile(r"\s*(?:~|〜|～|\||/|\u2013|\u2014|-{2,})\s*")
 
 
+async def _translate_title_segment(segment: str, cfg: AppConfig) -> str:
+    """Single-segment romaji/English -> Japanese restoration. Returns "" on any failure."""
+    prompt = "把下面的罗马音/英文书名还原成对应的日文原名（优先汉字词而非片假名音译），只输出一行日文，不要解释：" + segment
+    try:
+        txt = await asyncio.wait_for(_call_vlm_text(prompt, None, cfg), timeout=15.0)
+    except Exception:
+        return ""
+    lines = (txt or "").strip().splitlines()
+    val = lines[0].strip() if lines else ""
+    # Middle dots break JM's search: クロス・マイ・ハート returns nothing while
+    # クロスマイハート hits rank 1.
+    val = re.sub(r"[\u30fb\u00b7\u2022\u2219]", "", val)
+    if val and len(val) >= 2 and not val.lower().startswith(("sorry", "i can")):
+        return val
+    return ""
+
+
 async def transliterate_latin_titles(texts: list[str], cfg: AppConfig) -> list[str]:
     """Restore romaji/English titles into Japanese via the text-only VLM channel.
 
     The image channel is refused by content moderation, but plain text translation of
     a title passes. JM stores Chinese/Japanese titles only, so an English title can
     never match no matter how accurate it is.
+
+    Segments are translated concurrently: run serially, three segments cost the sum of
+    their latencies and added ~35% to the whole search; gathered, the cost is the
+    slowest single segment.
     """
     if not cfg.vlm_api_key.strip():
         return []
 
     out: list[str] = []
-    deadline = time.monotonic() + 30.0
     for raw in texts[:2]:
         text = (raw or "").strip()
         if not _is_latin_title(text):
@@ -320,24 +340,11 @@ async def transliterate_latin_titles(texts: list[str], cfg: AppConfig) -> list[s
         if len(segments) <= 1:
             segments = [s for s in text.split() if s][:3]
             segments = [" ".join(segments)] if segments else []
-        if not segments:
+        segs = [s for s in segments[:3] if len(s) >= 3]
+        if not segs:
             continue
-        pieces: list[str] = []
-        for seg in segments[:3]:
-            if len(seg) < 3 or time.monotonic() > deadline:
-                continue
-            prompt = "把下面的罗马音/英文书名还原成对应的日文原名（优先汉字词而非片假名音译），只输出一行日文，不要解释：" + seg
-            try:
-                txt = await asyncio.wait_for(_call_vlm_text(prompt, None, cfg), timeout=15.0)
-            except Exception:
-                continue
-            line = (txt or "").strip().splitlines()
-            val = line[0].strip() if line else ""
-            # Middle dots break JM's search: クロス・マイ・ハート returns nothing while
-            # クロスマイハート hits rank 1.
-            val = re.sub(r"[\u30fb\u00b7\u2022\u2219]", "", val)
-            if val and len(val) >= 2 and not val.lower().startswith(("sorry", "i can")):
-                pieces.append(val)
+        results = await asyncio.gather(*(_translate_title_segment(s, cfg) for s in segs))
+        pieces = [p for p in results if p]
         if pieces:
             out.append(" ".join(pieces))
     return out
