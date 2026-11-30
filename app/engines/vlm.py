@@ -178,6 +178,18 @@ async def search_vlm_visual(image_bytes: bytes, cfg: AppConfig) -> EngineResult:
     try:
         raw_text = await _call_vlm_text(VISUAL_DETECTIVE_PROMPT, image_bytes, cfg)
         parsed = _parse_vlm_json(raw_text)
+        # Moderation refusals come back as prose or an empty body, which parse to {} and
+        # silently produce zero hits. Retry once on the fallback model, whose moderation
+        # policy may differ, before giving up on this engine.
+        if not parsed and cfg.vlm_fallback_model.strip() and cfg.vlm_fallback_model != cfg.vlm_model:
+            try:
+                fb_cfg = cfg.model_copy(update={"vlm_model": cfg.vlm_fallback_model})
+                fb_text = await _call_vlm_text(VISUAL_DETECTIVE_PROMPT, image_bytes, fb_cfg)
+                fb_parsed = _parse_vlm_json(fb_text)
+                if fb_parsed:
+                    raw_text, parsed = fb_text, fb_parsed
+            except Exception:
+                pass
         elapsed = int((time.perf_counter() - start) * 1000)
 
         hits: list[UpstreamHit] = []
