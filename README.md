@@ -68,7 +68,7 @@ jm-lens/
 
 ### 1. 直接使用（Windows 绿色便携版）
 
-1. 前往 [GitHub Releases](https://github.com/sanha233-lab/jm-lens/releases/latest) 下载便携包 `JMLens-v3.3.0-win64.zip`，解压至任意目录（无需安装 Python）。
+1. 前往 [GitHub Releases](https://github.com/sanha233-lab/jm-lens/releases/latest) 下载便携包 `JMLens-v3.3.1-win64.zip`，解压至任意目录（无需安装 Python）。
 2. 双击运行 `JMLens\JMLens.exe`。
 3. 如需开启本地二次元角色识别（WD14），在右上角 **「设置」** 抽屉滑到「本地二次元角色模型 (WD14)」栏，点击 **`一键下载 (~361MB)`**（支持 HuggingFace / `hf-mirror` 自动回退，保存至 `data\models\`，未打包在发行压缩包内）。
 4. 在窗口内 `Ctrl+V` 粘贴截图或拖入图片，必要时使用 **「自动去黑边」** 或框选单个分格，按 `Ctrl+Enter` 发起识图；点击 **`JM 车牌 · 复制`** 复制车牌，或点击 **`核验内页` / `查看对照`** 确认实锤页码。
