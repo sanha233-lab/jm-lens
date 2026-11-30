@@ -294,3 +294,24 @@
 - 本轮产品代码零改动，仅 benchmark 脚本临参调整后还原。
 - 三轮内（噪声词表扩充、ascii2d 修复、验页扩容）v2 命中数始终停在 17/25，根因一致：剩余 8 题中 6 题上游引擎零真值痕迹、2 题受上游抖动支配。
 - 回滚点：d9c3930。
+
+
+## 2026-11-30 - Task: 发布 v3.3.1（线索归一化 / 排序修复 / 验页采样）
+
+### What was done
+- 将本轮六个修复按逻辑拆分为六个提交（clue 归一化、验页采样、matching 排序、测试标记清理、VLM 预算、进度日志），另加一条 README 版本引用更新，全部推送到 main。
+- 判定版本号走 v3.3.1 而非覆盖 v3.3.0：v3.3.0（2026-11-28）是画廊 UI 重构版且 README 早已引用，本次无界面改动，属修复版。误建的本地 v3.3.0 tag 已删除，避免与远端既有 tag 冲突。
+- 使用 scripts/build_exe.py 构建 Windows 便携包；构建前单独备份 dist/JMLens/data（307 文件）到 H:\jm-data-backup-20261130-001325，构建脚本自身的备份/恢复流程正常执行，产物 data 目录仍为 307 文件且 config.json 在位。
+- 打包使用 7z 排除 data 目录（204 文件夹 / 1005 文件 / 409 MiB 载荷），产出 161.23 MB 压缩包，不含任何本地配置与历史。
+- 创建 GitHub Release v3.3.1 并标记 Latest，上传 JMLens-v3.3.1-win64.zip。
+
+### Testing
+- 全量 pytest：119 passed, 8 skipped, 0 xfailed。
+- 构建日志确认 "Build complete" 与 "Restored portable data"，exe 16.6 MB，dist 总 781.3 MB（含 data 372.7 MB）。
+- Release 资产校验：GitHub 回报 digest sha256:f4c8317a1a4c02b8e5b7498657fa6c795d051b98deffcf16c4f3db473b90e11d，与发布说明中填写的值一致；size 161.23 MB 与本地一致；state=uploaded。
+- git status 干净，HEAD 562fa43，本地 tag 仅剩 v3.3.1 与 v3.2.0。
+
+### Notes
+- README.md：安装说明中的便携包名指向 v3.3.1。
+- 未解决问题与 v3.3.0 相同：ASCII2D 在当前网络被 Cloudflare 拦截，实际可用引擎 11 个；局部裁切/杂志封面等图上信息不足的样本识别率显著偏低。
+- 回滚点：v3.3.0 tag（5a628cc）。
