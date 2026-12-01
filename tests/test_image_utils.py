@@ -157,3 +157,27 @@ def test_generate_panel_subcrops_splits_vertical_gutters_in_grid():
         assert crop.height < 540
         assert min(crop.size) >= 160
 
+
+def test_erase_text_regions_cleans_bubbles_and_guards_oversized_boxes():
+    from app.image_utils import erase_text_regions
+
+    panel = Image.new("RGB", (400, 400), (180, 180, 180))
+    draw = ImageDraw.Draw(panel)
+    # Bright white speech bubble with dark text lines inside (0.1..0.35, 0.1..0.25)
+    draw.rectangle([25, 25, 160, 115], fill=(252, 252, 252))
+    draw.rectangle([48, 48, 132, 92], fill=(20, 20, 20))
+    # Dark scene box with white text lines inside (0.6..0.85, 0.6..0.72)
+    draw.rectangle([220, 220, 360, 310], fill=(32, 34, 42))
+    draw.rectangle([248, 248, 332, 282], fill=(240, 240, 240))
+
+    cleaned, changed = erase_text_regions(panel, [(0.1, 0.1, 0.35, 0.25), (0.6, 0.6, 0.85, 0.72)])
+    assert changed is True
+    assert cleaned.getpixel((90, 70)) == (255, 255, 255)
+    dark_r, dark_g, dark_b = cleaned.getpixel((290, 265))
+    assert max(dark_r, dark_g, dark_b) < 70
+
+    # Oversized (>22% area) single box must be skipped to avoid erasing cover art
+    untouched, skipped = erase_text_regions(panel, [(0.1, 0.1, 0.8, 0.8)])
+    assert skipped is False
+    assert untouched.getpixel((90, 70)) == (20, 20, 20)
+

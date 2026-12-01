@@ -11,7 +11,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 import httpx
-from PIL import Image, ImageChops, ImageOps, ImageStat
+from PIL import Image, ImageChops, ImageDraw, ImageOps, ImageStat
 
 DEFAULT_USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -288,6 +288,81 @@ def trim_ai_watermark_corner(img: Image.Image) -> Image.Image:
     if h < 240:
         return rgb
     return rgb.crop((0, 0, w, int(h * 0.93)))
+
+
+def erase_text_regions(
+    img: Image.Image,
+    norm_boxes: list[tuple[float, float, float, float]],
+    pad_ratio: float = 0.008,
+) -> tuple[Image.Image, bool]:
+    """Erase localized scanlation/dialogue text boxes using surrounding bubble/background color."""
+    rgb = img.convert("RGB")
+    out = rgb.copy()
+    w, h = rgb.size
+    if min(w, h) < 120 or not norm_boxes:
+        return out, False
+
+    valid_boxes: list[tuple[float, float, float, float]] = []
+    total_area = 0.0
+    for raw_box in norm_boxes:
+        if len(raw_box) < 4:
+            continue
+        x0 = max(0.0, min(1.0, float(raw_box[0])))
+        y0 = max(0.0, min(1.0, float(raw_box[1])))
+        x1 = max(0.0, min(1.0, float(raw_box[2])))
+        y1 = max(0.0, min(1.0, float(raw_box[3])))
+        if x1 <= x0 or y1 <= y0:
+            continue
+        area = (x1 - x0) * (y1 - y0)
+        if area > 0.22:
+            continue
+        valid_boxes.append((x0, y0, x1, y1))
+        total_area += area
+
+    if total_area <= 0.0 or total_area > 0.35 or not valid_boxes:
+        return out, False
+
+    pad = max(3, int(round(max(w, h) * pad_ratio)))
+    draw = ImageDraw.Draw(out)
+    erased = False
+    for x0, y0, x1, y1 in valid_boxes:
+        px0 = max(0, int(round(x0 * w)) - pad)
+        py0 = max(0, int(round(y0 * h)) - pad)
+        px1 = min(w, int(round(x1 * w)) + pad)
+        py1 = min(h, int(round(y1 * h)) + pad)
+        if px1 - px0 < 4 or py1 - py0 < 4:
+            continue
+
+        ring = 3
+        rx0 = max(0, px0 - ring)
+        ry0 = max(0, py0 - ring)
+        rx1 = min(w, px1 + ring)
+        ry1 = min(h, py1 + ring)
+        ring_pixels: list[tuple[int, int, int]] = []
+        for strip_box in (
+            (rx0, ry0, rx1, py0),
+            (rx0, py1, rx1, ry1),
+            (rx0, py0, px0, py1),
+            (px1, py0, rx1, py1),
+        ):
+            if strip_box[2] > strip_box[0] and strip_box[3] > strip_box[1]:
+                ring_pixels.extend(_iter_image_pixels(rgb.crop(strip_box)))
+
+        if ring_pixels:
+            rs = sorted(p[0] for p in ring_pixels)
+            gs = sorted(p[1] for p in ring_pixels)
+            bs = sorted(p[2] for p in ring_pixels)
+            mid = len(ring_pixels) // 2
+            med_r, med_g, med_b = rs[mid], gs[mid], bs[mid]
+            luma = 0.299 * med_r + 0.587 * med_g + 0.114 * med_b
+            fill_color = (255, 255, 255) if luma >= 185.0 else (med_r, med_g, med_b)
+        else:
+            fill_color = (255, 255, 255)
+
+        draw.rectangle([px0, py0, px1, py1], fill=fill_color)
+        erased = True
+
+    return out, erased
 
 
 def generate_panel_subcrops(img: Image.Image, max_crops: int = 3) -> list[tuple[str, Image.Image]]:

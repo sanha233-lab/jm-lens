@@ -19,7 +19,12 @@ from app.engines.saucenao import search_saucenao
 from app.engines.vlm import search_vlm_visual
 from app.engines.wd_tagger import search_wd14
 from app.engines.yandex import search_yandex
-from app.image_utils import generate_panel_subcrops, prepare_search_image, trim_ai_watermark_corner
+from app.image_utils import (
+    erase_text_regions,
+    generate_panel_subcrops,
+    prepare_search_image,
+    trim_ai_watermark_corner,
+)
 
 ENGINE_HANDLERS = {
     "yandex": search_yandex,
@@ -167,14 +172,23 @@ async def run_deep_expansion(
     enabled_engines: dict[str, bool],
     on_engine_done: Callable[[EngineResult], Awaitable[None]] | None = None,
     has_ai_watermark: bool = False,
+    text_boxes: list[tuple[float, float, float, float]] | None = None,
+    has_strong_w1: bool = False,
 ) -> list[EngineResult]:
     """
     Wave-2 redundant expansion:
-    1) Local Edge/Chrome Google Lens on clean (and optionally watermark-trimmed) image
+    1) Local Edge/Chrome Google Lens on clean (and optionally watermark-trimmed / textless) image
     2) Multi-panel sub-crop fan-out across fast visual engines (Yandex/Bing/Baidu)
+    3) Textless bubble-erased retry across E-Hentai/SauceNAO when Wave-1 has no strong match
     """
     extra_results: list[EngineResult] = []
     sem = asyncio.Semaphore(4)
+
+    textless_bytes: bytes | None = None
+    if text_boxes and not has_strong_w1:
+        textless_img, textless_changed = erase_text_regions(trimmed_img, text_boxes)
+        if textless_changed:
+            textless_bytes = prepare_search_image(textless_img, max_side=1400)
 
     async def _run_lens() -> None:
         if not enabled_engines.get("google_lens", False):
@@ -191,6 +205,10 @@ async def run_deep_expansion(
             wm_res = await search_google_lens(prepare_search_image(wm_img), cfg)
             if wm_res.status == "ok" and wm_res.hits:
                 res = merge_engine_results([res], [wm_res])[0]
+        if textless_bytes and not res.hits and res.status != "error":
+            tl_res = await search_google_lens(textless_bytes, cfg)
+            if tl_res.status == "ok" and tl_res.hits:
+                res = merge_engine_results([res], [tl_res])[0]
         extra_results.append(res)
         if on_engine_done:
             await on_engine_done(res)
@@ -232,6 +250,40 @@ async def run_deep_expansion(
             if isinstance(r, EngineResult) and r.status == "ok" and r.hits:
                 extra_results.append(r)
 
+    async def _run_textless_one(eng_name: str) -> EngineResult | None:
+        if not textless_bytes:
+            return None
+        handler = ENGINE_HANDLERS.get(eng_name)
+        if not handler:
+            return None
+        async with sem:
+            try:
+                res = await asyncio.wait_for(handler(textless_bytes, cfg), timeout=max(12, int(cfg.request_timeout)))
+                if res.status == "ok" and res.hits:
+                    tagged: list[UpstreamHit] = []
+                    for h in res.hits[:8]:
+                        copy_h = h.model_copy(deep=True)
+                        copy_h.extra = {**(copy_h.extra or {}), "textless": True}
+                        copy_h.source_site = f"{copy_h.source_site or eng_name} · 抹字重搜"
+                        tagged.append(copy_h)
+                    res.hits = tagged
+                return res
+            except Exception:
+                return None
+
+    async def _run_textless_visual() -> None:
+        if not textless_bytes:
+            return
+        tl_engines = [e for e in ("ehentai", "saucenao") if enabled_engines.get(e, False)]
+        if not tl_engines:
+            return
+        tl_res_list = await asyncio.gather(*(_run_textless_one(e) for e in tl_engines))
+        for r in tl_res_list:
+            if isinstance(r, EngineResult) and r.status == "ok" and r.hits:
+                extra_results.append(r)
+
     tasks.append(_run_subcrops())
+    if textless_bytes:
+        tasks.append(_run_textless_visual())
     await asyncio.gather(*tasks)
     return extra_results

@@ -112,3 +112,27 @@ def test_ocr_extracts_latin_author_watermarks_without_ui_false_positives():
     clue_kinds = {c.query: c.kind for c in clues}
     assert clue_kinds.get("Amiyako_art") == "author"
     assert clue_kinds.get("Takashima") == "author"
+
+
+def test_ocr_caches_normalized_text_boxes_for_textless_retry():
+    from app.engines.ocr import get_cached_ocr_text_boxes
+
+    im = Image.new("RGB", (600, 800), (245, 245, 245))
+    draw = ImageDraw.Draw(im)
+    try:
+        font = ImageFont.truetype(r"C:\Windows\Fonts\msyh.ttc", 36)
+    except Exception:
+        font = ImageFont.load_default()
+    draw.text((80, 160), "神聖騎士狄安娜", fill=(15, 15, 15), font=font)
+
+    buf = io.BytesIO()
+    im.save(buf, format="JPEG", quality=92)
+    img_bytes = buf.getvalue()
+
+    res = asyncio.run(search_ocr(img_bytes, AppConfig()))
+    assert res.status == "ok"
+    boxes = get_cached_ocr_text_boxes(img_bytes)
+    assert len(boxes) >= 1
+    for x0, y0, x1, y1 in boxes:
+        assert 0.0 <= x0 < x1 <= 1.0
+        assert 0.0 <= y0 < y1 <= 1.0

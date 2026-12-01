@@ -633,3 +633,19 @@
 ### Notes
 - 改动文件：`app/engines/bing.py`、`app/jm/clue_extractor.py`、`app/engines/google_lens.py`、`tests/test_clue_extractor.py`、`tests/test_clue_priority.py`。
 - 回滚点：`0f19f3e`。
+
+
+## 2026-12-01 - Task: 实现抹字版（去汉化气泡文字）深度重搜
+
+### What was done
+- `app/image_utils.py`：新增 `erase_text_regions(img, norm_boxes)`，按外缘 3px 环带中值亮度自动选择纯白（对话气泡）或局部背景色覆盖 OCR 文本框；单框面积 `> 22%` 或总覆盖面积 `> 35%` 时自动跳过，防止误抹封面大字与版画主体。
+- `app/engines/ocr.py`：在 `_run_ocr_sync` 中提取并按图像 SHA-256 缓存归一化文本框（最多 8 条），新增 `get_cached_ocr_text_boxes` 与 `detect_text_boxes_normalized`，不改变原有 OCR 识别结果与返回类型。
+- `app/engines/orchestrator.py` 与 `app/server.py`：在第 1 波无强命中且存在 OCR 文本框时，第 2 波 `run_deep_expansion` 自动生成抹字版图像，对 Google Lens（原图与去水印图均无命中时）以及 E-Hentai / SauceNAO 发起「抹字重搜」，命中打标 `extra["textless"]=True` 并合入后续跨站元数据还原。
+
+### Testing
+- `.venv\Scripts\python.exe -m pytest -q` → `133 passed, 8 skipped, 1 warning in 15.32s`（在 `tests/test_image_utils.py`、`tests/test_ocr.py`、`tests/test_api_storage.py` 新增 3 项测试；15 题离线冻结夹具全部通过）。
+- 实网冷门汉化内页与 25 例全量 `--compare`：未验证（缺少 `JM_VLM_*` 凭据且未运行实网评测）。
+
+### Notes
+- 改动文件：`app/image_utils.py`、`app/engines/ocr.py`、`app/engines/orchestrator.py`、`app/server.py`、`tests/test_image_utils.py`、`tests/test_ocr.py`、`tests/test_api_storage.py`。
+- 回滚点：`7b2a399`。

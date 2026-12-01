@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import re
 import threading
 import time
@@ -23,6 +24,8 @@ from app.jm.clue_extractor import (
 
 _OCR_LOCK = threading.Lock()
 _OCR_INSTANCE: Any = None
+_OCR_BOX_CACHE_LOCK = threading.Lock()
+_OCR_BOX_CACHE: dict[str, list[tuple[float, float, float, float]]] = {}
 
 UI_BOILERPLATE_RE = re.compile(
     r"(?:左右[阅閱][读讀]|上下[阅閱][读讀]|章[节節]|[评評][论論]|收[藏蔵]|喜[欢歡]|"
@@ -411,7 +414,68 @@ def _run_ocr_sync(image_bytes: bytes) -> list[tuple[str, float]]:
         for item in result:
             if len(item) >= 3:
                 lines.append((str(item[1]), float(item[2])))
+    norm_boxes = _extract_norm_boxes(result, work.width, work.height)
+    cache_key = hashlib.sha256(image_bytes).hexdigest()
+    with _OCR_BOX_CACHE_LOCK:
+        if cache_key in _OCR_BOX_CACHE:
+            del _OCR_BOX_CACHE[cache_key]
+        _OCR_BOX_CACHE[cache_key] = norm_boxes
+        while len(_OCR_BOX_CACHE) > 8:
+            oldest_key = next(iter(_OCR_BOX_CACHE))
+            del _OCR_BOX_CACHE[oldest_key]
     return lines
+
+
+def _extract_norm_boxes(result: Any, width: int, height: int) -> list[tuple[float, float, float, float]]:
+    if not result or width <= 0 or height <= 0:
+        return []
+    boxes: list[tuple[float, float, float, float]] = []
+    for item in result:
+        if not item or len(item) < 3:
+            continue
+        try:
+            conf = float(item[2])
+        except (TypeError, ValueError):
+            continue
+        if conf < 0.45 or not str(item[1] or "").strip():
+            continue
+        poly = item[0]
+        if not poly or len(poly) < 4:
+            continue
+        try:
+            xs = [float(pt[0]) for pt in poly]
+            ys = [float(pt[1]) for pt in poly]
+        except (TypeError, ValueError, IndexError):
+            continue
+        x0 = max(0.0, min(1.0, min(xs) / float(width)))
+        y0 = max(0.0, min(1.0, min(ys) / float(height)))
+        x1 = max(0.0, min(1.0, max(xs) / float(width)))
+        y1 = max(0.0, min(1.0, max(ys) / float(height)))
+        if x1 > x0 and y1 > y0:
+            boxes.append((round(x0, 5), round(y0, 5), round(x1, 5), round(y1, 5)))
+    return boxes
+
+
+def get_cached_ocr_text_boxes(image_bytes: bytes | None) -> list[tuple[float, float, float, float]]:
+    """Return cached normalized OCR text boxes for the given image bytes, if available."""
+    if not image_bytes:
+        return []
+    cache_key = hashlib.sha256(image_bytes).hexdigest()
+    with _OCR_BOX_CACHE_LOCK:
+        cached = _OCR_BOX_CACHE.get(cache_key)
+        return list(cached) if cached else []
+
+
+def detect_text_boxes_normalized(img: Image.Image) -> list[tuple[float, float, float, float]]:
+    """Run RapidOCR on a PIL image and return normalized (x0, y0, x1, y1) text boxes."""
+    work = img.convert("RGB")
+    if max(work.size) > 1600:
+        work = work.copy()
+        work.thumbnail((1600, 1600), Image.Resampling.LANCZOS)
+    engine = _get_ocr_engine()
+    with _OCR_LOCK:
+        result, _ = engine(np.array(work))
+    return _extract_norm_boxes(result, work.width, work.height)
 
 
 def ocr_image_text_lines(img: Image.Image) -> list[str]:

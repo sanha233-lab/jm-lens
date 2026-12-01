@@ -21,6 +21,7 @@ from pydantic import BaseModel, Field
 from app.config import AppConfig, ConfigManager, detect_system_proxy
 from app.engines.browser_helper import find_system_browser
 from app.engines.models import EngineResult, ExtractedClue, JmCandidate, SearchPayload, UpstreamHit
+from app.engines.ocr import get_cached_ocr_text_boxes
 from app.engines.orchestrator import (
     ENGINE_ORDER,
     WAVE1_ENGINES,
@@ -653,6 +654,7 @@ def create_app(
                                 )
 
                         if not early_verified:
+                            has_w1_strong = any((not c.is_fallback) and c.score >= 90.0 for c in display_w1)
                             job.emit(
                                 "stage",
                                 {
@@ -667,6 +669,8 @@ def create_app(
                                 enabled_engines=enabled_engines,
                                 on_engine_done=_on_engine,
                                 has_ai_watermark=has_wm,
+                                text_boxes=get_cached_ocr_text_boxes(ocr_bytes),
+                                has_strong_w1=has_w1_strong,
                             )
 
                             w2_new_hits = [h for r in deep_results if r.status == "ok" for h in r.hits]
@@ -679,7 +683,6 @@ def create_app(
                             before_counts = {er.engine: len(er.hits) for er in engine_results}
                             engine_results = merge_engine_results(engine_results, extra_to_merge)
 
-                            has_w1_strong = any((not c.is_fallback) and c.score >= 90.0 for c in display_w1)
                             has_w2_new = bool(w2_new_hits or w2_bridge_hits)
                             vlm_tags2: list[str] = []
                             if enabled_engines.get("vlm", False) and ((not has_w1_strong) or has_w2_new):

@@ -240,3 +240,61 @@ def test_iqdb_and_ascii2d_removed_from_active_engines_and_legacy_config_compat(t
         )
     )
     assert res_subset == []
+
+
+def test_deep_expansion_runs_textless_retry_when_w1_weak(monkeypatch):
+    import app.engines.orchestrator as orch_mod
+
+    # Height 200 (< 240) skips watermark corner trim while >= 120 supports text erasure
+    img = Image.new("RGB", (320, 200), (240, 240, 240))
+    draw = ImageDraw.Draw(img)
+    draw.rectangle([40, 20, 120, 50], fill=(20, 20, 20))
+
+    lens_calls: list[bytes] = []
+    eh_calls: list[bytes] = []
+
+    async def fake_lens(image_bytes: bytes, cfg: AppConfig) -> EngineResult:
+        lens_calls.append(image_bytes)
+        if len(lens_calls) == 1:
+            return EngineResult(engine="google_lens", status="empty", hits=[])
+        return EngineResult(
+            engine="google_lens",
+            status="ok",
+            hits=[UpstreamHit(engine="google_lens", title="Textless Lens Hit", similarity=88.0)],
+        )
+
+    async def fake_eh(image_bytes: bytes, cfg: AppConfig) -> EngineResult:
+        eh_calls.append(image_bytes)
+        return EngineResult(
+            engine="ehentai",
+            status="ok",
+            hits=[UpstreamHit(engine="ehentai", title="[Author] Raw Title", author="Author", similarity=92.0, source_site="E-Hentai")],
+        )
+
+    async def fake_noop(image_bytes: bytes, cfg: AppConfig) -> EngineResult:
+        return EngineResult(engine="saucenao", status="empty", hits=[])
+
+    monkeypatch.setattr(orch_mod, "search_google_lens", fake_lens)
+    monkeypatch.setitem(orch_mod.ENGINE_HANDLERS, "ehentai", fake_eh)
+    monkeypatch.setitem(orch_mod.ENGINE_HANDLERS, "saucenao", fake_noop)
+    monkeypatch.setattr(orch_mod, "generate_panel_subcrops", lambda *_args, **_kwargs: [])
+
+    enabled = {"google_lens": True, "ehentai": True, "saucenao": True, "yandex": False, "bing": False, "baidu": False}
+    boxes = [(0.125, 0.1, 0.375, 0.25)]
+
+    out_weak = asyncio.run(
+        orch_mod.run_deep_expansion(img, AppConfig(), enabled, text_boxes=boxes, has_strong_w1=False)
+    )
+    assert len(lens_calls) == 2
+    assert len(eh_calls) == 1
+    eh_res = next(r for r in out_weak if r.engine == "ehentai")
+    assert eh_res.hits[0].extra.get("textless") is True
+    assert "抹字重搜" in eh_res.hits[0].source_site
+
+    lens_calls.clear()
+    eh_calls.clear()
+    asyncio.run(
+        orch_mod.run_deep_expansion(img, AppConfig(), enabled, text_boxes=boxes, has_strong_w1=True)
+    )
+    assert len(lens_calls) == 1
+    assert len(eh_calls) == 0
