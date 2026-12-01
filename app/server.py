@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 
 from app.config import AppConfig, ConfigManager, detect_system_proxy
 from app.engines.browser_helper import find_system_browser
+from app.engines.dialogue_web import search_dialogue_web, select_rare_dialogue_queries
 from app.engines.models import EngineResult, ExtractedClue, JmCandidate, SearchPayload, UpstreamHit
 from app.engines.ocr import get_cached_ocr_text_boxes
 from app.engines.orchestrator import (
@@ -695,7 +696,16 @@ def create_app(
                                 },
                             )
 
-                            deep_results = await run_deep_expansion(
+                            dialogue_phrases = (
+                                select_rare_dialogue_queries(engine_results, max_queries=2)
+                                if (
+                                    not has_w1_strong
+                                    and enabled_engines.get("ocr", False)
+                                    and enabled_engines.get("bing", False)
+                                )
+                                else []
+                            )
+                            deep_coro = run_deep_expansion(
                                 trimmed_img,
                                 cfg,
                                 enabled_engines=enabled_engines,
@@ -704,6 +714,15 @@ def create_app(
                                 text_boxes=get_cached_ocr_text_boxes(ocr_bytes),
                                 has_strong_w1=has_w1_strong,
                             )
+                            if dialogue_phrases:
+                                deep_results, dialogue_res = await asyncio.gather(
+                                    deep_coro,
+                                    search_dialogue_web(dialogue_phrases, cfg),
+                                )
+                                if dialogue_res.status == "ok" and dialogue_res.hits:
+                                    deep_results = [*deep_results, dialogue_res]
+                            else:
+                                deep_results = await deep_coro
 
                             w2_new_hits = [h for r in deep_results if r.status == "ok" for h in r.hits]
                             w2_bridge_hits = await resolve_cross_site_metadata(w2_new_hits, cfg)

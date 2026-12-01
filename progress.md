@@ -667,3 +667,20 @@
 ### Notes
 - 改动文件：`app/jm/matcher.py`、`app/server.py`、`web/index.html`、`web/js/api.js`、`web/js/app.js`、`tests/test_matcher.py`、`tests/test_api_storage.py`。
 - 回滚点：`ae173b4`。
+
+
+## 2026-12-01 - Task: 新增罕见台词与汉化组水印反向网页检索通道
+
+### What was done
+- 新增 `app/engines/dialogue_web.py`：
+  1. `select_rare_dialogue_queries` 从第 1 波 OCR 命中中筛掉界面样板词、SERP 噪音和短填充句，按汉化组/杂志标签、片假名专有名词及台词长度精选最多 2 条高区分度短语。
+  2. `search_dialogue_web` 与 `parse_bing_web_results` 拿精确短语并发请求 Bing 网页检索（附带漫画/同人关键词约束），仅保留命中漫画站域名或含同人/汉化标题特征的网页结果，标为 `source_site="<host> · 台词反查"` 与 `extra["dialogue_web"]=True`。
+- `app/server.py`：在第 1 波未高置信命中且同时启用 `ocr` 与 `bing` 时，第 2 波将 `search_dialogue_web` 与 `run_deep_expansion` 并发执行，命中结果合入跨站元数据还原与后续精排流程。
+
+### Testing
+- `.venv\Scripts\python.exe -m pytest -q` → `139 passed, 8 skipped, 1 warning in 15.53s`（新增 `tests/test_dialogue_web.py` 3 项测试；15 题离线冻结夹具全部通过）。
+- 实网冷门本台词反查与 25 例全量 `--compare`：未验证（缺少 `JM_VLM_*` 凭据且未运行实网评测）。
+
+### Notes
+- 改动文件：`app/engines/dialogue_web.py`、`app/server.py`、`tests/test_dialogue_web.py`。
+- 回滚点：`68289b0`。
