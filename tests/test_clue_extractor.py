@@ -574,6 +574,12 @@ def test_serp_ui_chrome_filtered_out_of_clues():
         "AcFun弹幕视频网",
         "ヨドバシ.com",
         "このキャラ知ってる人教えてください",
+        "Bingビジュアル検索ガイド:機能、使い方、ベストプラクティス",
+        "漫画なら、めちゃコミック",
+        "Easy Japanese Learn Japanese",
+        "Japanese Manga Erotic Scenes",
+        "Manga Scene With Ejaculation Dialogue",
+        "Manga Character Injury Scene",
     ]
     hits = [UpstreamHit(engine="bing", title=item, similarity=88.0) for item in noise_items]
     hits.append(UpstreamHit(engine="ehentai", title="[みさお。] しまい×きょーだい", author="みさお。", similarity=92.0))

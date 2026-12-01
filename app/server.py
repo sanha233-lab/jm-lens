@@ -735,8 +735,18 @@ def create_app(
                             engine_results = merge_engine_results(engine_results, extra_to_merge)
 
                             has_w2_new = bool(w2_new_hits or w2_bridge_hits)
+                            vlm_w1_timed_out = any(
+                                er.engine == "vlm"
+                                and er.status == "error"
+                                and "超时" in (er.error_message or "")
+                                for er in engine_results
+                            )
                             vlm_tags2: list[str] = []
-                            if enabled_engines.get("vlm", False) and ((not has_w1_strong) or has_w2_new):
+                            if (
+                                enabled_engines.get("vlm", False)
+                                and not vlm_w1_timed_out
+                                and ((not has_w1_strong) or has_w2_new)
+                            ):
                                 merged_all_hits = [h for r in engine_results if r.status == "ok" for h in r.hits]
                                 vlm_synth_hits, vlm_tags2 = await synthesize_clues_with_vlm(
                                     search_bytes,
@@ -892,9 +902,9 @@ def create_app(
                                         )
                                         niche_cfg = cfg.model_copy(
                                             update={
-                                                "page_verify_top_n": min(6, len(niche_cands)),
+                                                "page_verify_top_n": min(4, len(niche_cands)),
                                                 "page_verify_budget_sec": min(
-                                                    30, max(12, int(cfg.page_verify_budget_sec * 0.35))
+                                                    18, max(10, int(cfg.page_verify_budget_sec * 0.20))
                                                 ),
                                             }
                                         )

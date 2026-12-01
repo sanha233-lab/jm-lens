@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import Awaitable, Callable, Iterable
 
 from PIL import Image
@@ -198,15 +199,26 @@ async def run_deep_expansion(
                 await on_engine_done(res)
             return
 
+        lens_t0 = time.perf_counter()
         main_bytes = prepare_search_image(trimmed_img)
         res = await search_google_lens(main_bytes, cfg)
-        if (has_ai_watermark or not res.hits) and trimmed_img.height >= 240 and res.status != "error":
+        if (
+            (has_ai_watermark or not res.hits)
+            and trimmed_img.height >= 240
+            and res.status != "error"
+            and (time.perf_counter() - lens_t0) < 16.0
+        ):
             wm_img = trim_ai_watermark_corner(trimmed_img)
-            wm_res = await search_google_lens(prepare_search_image(wm_img), cfg)
+            wm_res = await search_google_lens(prepare_search_image(wm_img), cfg, allow_retry=False)
             if wm_res.status == "ok" and wm_res.hits:
                 res = merge_engine_results([res], [wm_res])[0]
-        if textless_bytes and not res.hits and res.status != "error":
-            tl_res = await search_google_lens(textless_bytes, cfg)
+        if (
+            textless_bytes
+            and not res.hits
+            and res.status != "error"
+            and (time.perf_counter() - lens_t0) < 18.0
+        ):
+            tl_res = await search_google_lens(textless_bytes, cfg, allow_retry=False)
             if tl_res.status == "ok" and tl_res.hits:
                 res = merge_engine_results([res], [tl_res])[0]
         extra_results.append(res)

@@ -130,7 +130,12 @@ async def _query_google_lens_page(page, tmp_path: str, timeout_ms: int) -> tuple
     return page.url, raw_items
 
 
-async def search_google_lens(image_bytes: bytes, cfg: AppConfig) -> EngineResult:
+async def search_google_lens(
+    image_bytes: bytes,
+    cfg: AppConfig,
+    *,
+    allow_retry: bool = True,
+) -> EngineResult:
     """Query Google Lens using the host's installed Edge/Chrome browser."""
     start = time.perf_counter()
     if not find_system_browser(cfg.browser_executable):
@@ -152,7 +157,8 @@ async def search_google_lens(image_bytes: bytes, cfg: AppConfig) -> EngineResult
         final_url = ""
         raw_items: list[dict[str, str]] = []
         last_exc: Exception | None = None
-        for attempt in range(2):
+        max_attempts = 2 if allow_retry else 1
+        for attempt in range(max_attempts):
             elapsed_so_far = time.perf_counter() - start
             attempt_timeout_ms = (
                 base_timeout_ms
@@ -173,7 +179,7 @@ async def search_google_lens(image_bytes: bytes, cfg: AppConfig) -> EngineResult
                 last_exc = exc
 
             elapsed_so_far = time.perf_counter() - start
-            if attempt == 0 and elapsed_so_far < 14.0:
+            if allow_retry and attempt == 0 and elapsed_so_far < 14.0:
                 await asyncio.sleep(0.6)
             else:
                 break

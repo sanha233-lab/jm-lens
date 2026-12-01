@@ -137,3 +137,32 @@ def test_synthesize_clues_with_vlm_retries_fallback_and_marks_synthesized(monkey
     assert tags == []
     assert [h.title for h in hits] == ["テスト作品", "テスト作者"]
     assert all(h.extra.get("vlm_synthesized") is True for h in hits)
+
+
+def test_synthesize_clues_with_vlm_respects_timeout_and_skips_overbudget_fallback(monkeypatch):
+    import app.engines.vlm as vlm_mod
+    from app.engines.models import UpstreamHit
+    from app.engines.vlm import synthesize_clues_with_vlm
+
+    called: list[str] = []
+
+    async def fake_timeout_vlm(prompt: str, image_bytes: bytes | None, cfg: AppConfig) -> str:
+        called.append(cfg.vlm_model)
+        raise TimeoutError("simulated timeout")
+
+    monkeypatch.setattr(vlm_mod, "_call_vlm_text", fake_timeout_vlm)
+    cfg = AppConfig(
+        vlm_api_key="test-key",
+        vlm_model="fast-strict",
+        vlm_fallback_model="slow-permissive",
+    )
+    hits, tags = asyncio.run(
+        synthesize_clues_with_vlm(
+            b"fake-img",
+            [UpstreamHit(engine="google_lens", title="Test Work", similarity=88.0)],
+            cfg,
+        )
+    )
+    assert hits == []
+    assert tags == []
+    assert len(called) >= 1

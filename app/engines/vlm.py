@@ -334,18 +334,31 @@ async def _translate_title_segment(segment: str, cfg: AppConfig) -> str:
     """Single-segment romaji/English -> Japanese restoration. Returns "" on any failure."""
     prompt = "把下面的罗马音/英文书名还原成对应的日文原名（优先汉字词而非片假名音译），只输出一行日文，不要解释：" + segment
     try:
-        txt = await asyncio.wait_for(_call_vlm_text(prompt, None, cfg), timeout=15.0)
+        txt = await asyncio.wait_for(_call_vlm_text(prompt, None, cfg), timeout=10.0)
     except Exception:
         txt = ""
     val = _extract_transliteration_line(txt)
     if not val and cfg.vlm_fallback_model.strip() and cfg.vlm_fallback_model != cfg.vlm_model:
         try:
             fb_cfg = cfg.model_copy(update={"vlm_model": cfg.vlm_fallback_model})
-            fb_txt = await asyncio.wait_for(_call_vlm_text(prompt, None, fb_cfg), timeout=20.0)
+            fb_txt = await asyncio.wait_for(_call_vlm_text(prompt, None, fb_cfg), timeout=14.0)
             val = _extract_transliteration_line(fb_txt)
         except Exception:
             val = ""
     return val
+
+
+async def _transliterate_single_title(text: str, cfg: AppConfig) -> str:
+    segments = [s.strip() for s in _LATIN_SEG_SPLIT_RE.split(text) if s.strip()]
+    if len(segments) <= 1:
+        segments = [s for s in text.split() if s][:3]
+        segments = [" ".join(segments)] if segments else []
+    segs = [s for s in segments[:3] if len(s) >= 3]
+    if not segs:
+        return ""
+    results = await asyncio.gather(*(_translate_title_segment(s, cfg) for s in segs))
+    pieces = [p for p in results if p]
+    return " ".join(pieces) if pieces else ""
 
 
 async def transliterate_latin_titles(texts: list[str], cfg: AppConfig) -> list[str]:
@@ -355,27 +368,32 @@ async def transliterate_latin_titles(texts: list[str], cfg: AppConfig) -> list[s
     a title passes. JM stores Chinese/Japanese titles only, so an English title can
     never match no matter how accurate it is.
 
-    Segments are translated concurrently: run serially, three segments cost the sum of
-    their latencies and added ~35% to the whole search; gathered, the cost is the
-    slowest single segment.
+    Titles and segments run concurrently under a shared 22s budget so stalled endpoints
+    cannot stall the whole search.
     """
     if not cfg.vlm_api_key.strip():
         return []
 
-    out: list[str] = []
     qualified = [t for t in ((raw or "").strip() for raw in texts) if _is_latin_title(t)][:2]
-    for text in qualified:
-        segments = [s.strip() for s in _LATIN_SEG_SPLIT_RE.split(text) if s.strip()]
-        if len(segments) <= 1:
-            segments = [s for s in text.split() if s][:3]
-            segments = [" ".join(segments)] if segments else []
-        segs = [s for s in segments[:3] if len(s) >= 3]
-        if not segs:
-            continue
-        results = await asyncio.gather(*(_translate_title_segment(s, cfg) for s in segs))
-        pieces = [p for p in results if p]
-        if pieces:
-            out.append(" ".join(pieces))
+    if not qualified:
+        return []
+
+    tasks = [asyncio.create_task(_transliterate_single_title(text, cfg)) for text in qualified]
+    done, pending = await asyncio.wait(tasks, timeout=22.0)
+    for task in pending:
+        task.cancel()
+    if pending:
+        await asyncio.gather(*pending, return_exceptions=True)
+
+    out: list[str] = []
+    for task in tasks:
+        if task in done and not task.cancelled():
+            try:
+                res = task.result()
+                if res:
+                    out.append(res)
+            except Exception:
+                pass
     return out
 
 
@@ -403,19 +421,25 @@ async def synthesize_clues_with_vlm(
         return [], []
 
     prompt = SYNTHESIZE_PROMPT_TMPL.format(hits_text="\n".join(lines))
+    t0 = time.perf_counter()
     parsed: dict[str, Any] = {}
     try:
-        raw_text = await _call_vlm_text(prompt, image_bytes, cfg)
+        raw_text = await asyncio.wait_for(_call_vlm_text(prompt, image_bytes, cfg), timeout=14.0)
         parsed = _parse_vlm_json(raw_text)
     except Exception:
         parsed = {}
     if not parsed and cfg.vlm_fallback_model.strip() and cfg.vlm_fallback_model != cfg.vlm_model:
-        try:
-            fb_cfg = cfg.model_copy(update={"vlm_model": cfg.vlm_fallback_model})
-            fb_text = await _call_vlm_text(prompt, image_bytes, fb_cfg)
-            parsed = _parse_vlm_json(fb_text)
-        except Exception:
-            parsed = {}
+        rem = 26.0 - (time.perf_counter() - t0)
+        if rem >= 8.0:
+            try:
+                fb_cfg = cfg.model_copy(update={"vlm_model": cfg.vlm_fallback_model})
+                fb_text = await asyncio.wait_for(
+                    _call_vlm_text(prompt, image_bytes, fb_cfg),
+                    timeout=min(18.0, rem),
+                )
+                parsed = _parse_vlm_json(fb_text)
+            except Exception:
+                parsed = {}
     if not parsed:
         return [], []
 

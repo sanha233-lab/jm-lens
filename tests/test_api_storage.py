@@ -250,11 +250,11 @@ def test_deep_expansion_runs_textless_retry_when_w1_weak(monkeypatch):
     draw = ImageDraw.Draw(img)
     draw.rectangle([40, 20, 120, 50], fill=(20, 20, 20))
 
-    lens_calls: list[bytes] = []
+    lens_calls: list[tuple[bytes, bool]] = []
     eh_calls: list[bytes] = []
 
-    async def fake_lens(image_bytes: bytes, cfg: AppConfig) -> EngineResult:
-        lens_calls.append(image_bytes)
+    async def fake_lens(image_bytes: bytes, cfg: AppConfig, *, allow_retry: bool = True) -> EngineResult:
+        lens_calls.append((image_bytes, allow_retry))
         if len(lens_calls) == 1:
             return EngineResult(engine="google_lens", status="empty", hits=[])
         return EngineResult(

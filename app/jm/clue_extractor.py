@@ -63,7 +63,9 @@ SERP_FURNITURE_RE = re.compile(
     r"guru99|mangafreak|tineye|weblio|英和辞書|"
     r"百度知道|求完整漫画|求漫畫|search\s+results\s+for|意味[・·]?読み方|読み方[・·]?表現|"
     r"visualsearch|視覚探索|視覺探索|视觉探索|探し物を見つける|visual\s+studio\s+code|"
-    r"build\s+what\s+comes\s+next|psytoolkit|clip\s+studio\s+assets|このキャラ知ってる人教えてください)",
+    r"build\s+what\s+comes\s+next|psytoolkit|clip\s+studio\s+assets|このキャラ知ってる人教えてください|"
+    r"bingビジュアル検索|ビジュアル検索ガイド|漫画なら、?めちゃコミック|easy\s+japanese\s+learn\s+japanese|"
+    r"(?:japanese\s+)?manga\s+(?:erotic\s+scenes?|scene\s+with\s+\w+\s+dialogue|character\s+injury\s+scene))",
     re.I,
 )
 # Pagination / site-chrome fragments that surface as "titles" in web-engine snippets

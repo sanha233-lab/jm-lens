@@ -104,3 +104,15 @@ def test_google_lens_retries_once_on_empty_or_transient_error_but_never_on_captc
     assert len(calls) == 1
     assert res_captcha.status == "error"
     assert "人机验证" in res_captcha.error_message
+
+    # 4. allow_retry=False -> 1 call only on empty result
+    calls.clear()
+
+    async def fake_run_empty(cfg, fn):
+        calls.append(1)
+        return "https://lens.google.com/4", []
+
+    monkeypatch.setattr(gl_mod, "run_with_browser", fake_run_empty)
+    res_no_retry = asyncio.run(search_google_lens(b"fake-img", AppConfig(), allow_retry=False))
+    assert len(calls) == 1
+    assert res_no_retry.status == "empty"

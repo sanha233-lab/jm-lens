@@ -684,3 +684,22 @@
 ### Notes
 - 改动文件：`app/engines/dialogue_web.py`、`app/server.py`、`tests/test_dialogue_web.py`。
 - 回滚点：`68289b0`。
+
+
+## 2026-12-01 - Task: 收紧 VLM / Google Lens / 顺藤摸瓜超时预算并过滤新 SERP 噪音
+
+### What was done
+- `app/engines/vlm.py`：
+  1. `_translate_title_segment` 主/回退单次超时从 `15s/20s` 收紧至 `10s/14s`；`transliterate_latin_titles` 改为最多 2 条标题并发执行并设 `22s` 共享总预算。
+  2. `synthesize_clues_with_vlm` 为主模型调用增加 `14s` 超时上限，并为回退模型增加 `26s` 总预算保护（剩余不足 `8s` 时跳过回退）。
+- `app/engines/google_lens.py` & `app/engines/orchestrator.py`：`search_google_lens` 增加 `allow_retry` 参数；`_run_lens` 追踪总耗时，仅在剩余预算充足（`< 16s` / `< 18s`）时才触发去水印或抹字重搜，且子调用均设为 `allow_retry=False` 避免重复重试累加。
+- `app/server.py`：若第 1 波 VLM 已经超时，第 2 波跳过 `synthesize_clues_with_vlm` 避免同一请求连撞两次超时；第 3 波画师顺藤摸瓜内页核验预算从 `top_n<=6 / 30s` 收紧为 `top_n<=4 / 18s`。
+- `app/engines/bing.py` & `app/jm/clue_extractor.py`：过滤 `probe_9a56221` 实测暴露的新噪音标题（`Bingビジュアル検索ガイド:機能、使い方、ベストプラクティス`、`漫画なら、めちゃコミック`、`Easy Japanese Learn Japanese`、`Japanese Manga Erotic Scenes`、`Manga Scene With Ejaculation Dialogue`、`Manga Character Injury Scene`）。
+
+### Testing
+- `.venv\Scripts\python.exe -m pytest -q` → `140 passed, 8 skipped, 1 warning in 14.94s`（新增 `test_synthesize_clues_with_vlm_respects_timeout_and_skips_overbudget_fallback` 及 SERP/Lens 测试断言；15 题离线冻结夹具全部通过）。
+- 实网 25 例全量 `--compare`：待下一阶段 `full_opt` 运行验证（当前未完成全量实跑）。
+
+### Notes
+- 改动文件：`app/engines/vlm.py`、`app/engines/google_lens.py`、`app/engines/orchestrator.py`、`app/server.py`、`app/engines/bing.py`、`app/jm/clue_extractor.py`、`tests/test_vlm_and_bridge.py`、`tests/test_clue_extractor.py`、`tests/test_clue_priority.py`、`tests/test_api_storage.py`。
+- 回滚点：`9a56221`。
