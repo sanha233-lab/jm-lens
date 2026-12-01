@@ -703,3 +703,29 @@
 ### Notes
 - 改动文件：`app/engines/vlm.py`、`app/engines/google_lens.py`、`app/engines/orchestrator.py`、`app/server.py`、`app/engines/bing.py`、`app/jm/clue_extractor.py`、`tests/test_vlm_and_bridge.py`、`tests/test_clue_extractor.py`、`tests/test_clue_priority.py`、`tests/test_api_storage.py`。
 - 回滚点：`9a56221`。
+
+
+## 2026-12-01 - Task: 全量 25 题基准实测记录（942286b / full_opt）
+
+### What was done
+- 在提交 `942286b` 上执行全量 25 题实网端到端基准评测（`tag=full_opt`，`deep` 模式，`page_verify_budget_sec=100`，`request_timeout=22`，启用 `deepseek-v4-pro` 回退），并分别与 `final_full`（25 题）及 `final4b`（V09–V25 共 17 题）对比。
+
+### Testing
+- 全量 25 题结果（`full_opt_report.json`）：
+  - `exact_top1 = 17/25`，`exact_top3 = 19/25`，`work_top1 = 18/25`，`work_top3 = 19/25`，**`verified_hits = 18/25`**（刷新历史最高内页实锤数，此前最高 17/25）。
+  - 耗时：`avg = 125.89s / p50 = 126.63s / max = 265.75s`（较 `final4b` 的 `avg 143.56s / p50 175.24s` 与此前 7 题抽测 `probe_9a56221` 的 `avg 203.5s / p50 214.28s / max 300.99s` 显著下降）。
+  - 分层成绩：
+    - `cover_full`：work_top1 `7/8`（exact `6/8`），verified `7/8`，avg `107.6s`
+    - `cover_thumb`：work_top1 **`5/5`**（exact `5/5`），verified `5/5`，avg `125.1s`
+    - `cover_mobile`：work_top1 `3/4`（exact `3/4`），verified `3/4`，avg `55.2s`
+    - `page_full`：work_top1 **`3/5`**（exact `3/5`），verified `3/5`（V19 / V21 / V22 全数 rank 1 且全部内页实锤），avg `172.9s`
+    - `page_crop`：work_top1 `0/3`，avg `192.0s`
+- 对比 `final_full`（25 题）：改善 **V11**、**V19**（`+2`）；回退 **V07**（VLM 连接报错且 E-Hentai 仅返回 2 条未含 `みさお。`）、**V15**（`exact_r=2`，单行本 `351644` 在第 1 波快速实锤命中杂志封面同图而排在合刊 `1216997` 之前）、**V18**（英文书名转写回退超时 `14.0s` 疑截断慢速 `deepseek-v4-pro` 12–24s 响应）。
+- 对比 `final4b`（V09–V25 共 17 题）：从 `10/17` 升至 **`11/17`**（改善 **V09**、**V21**、**V22**，回退 **V15**、**V18**），且 V19/V21/V22 均实现内页实锤。
+
+### Notes
+- 改动文件：`progress.md`（仅追加实测日志，评测报告与运行目录均在仓库外 `jm-lens-benchmark-15/`）。
+- 新观察到的调优线索：
+  1. `_translate_title_segment` 回退超时收紧到 `14.0s` 略偏紧（`deepseek-v4-pro` 实测常在 `12–24s`），可能影响 V18 英文标题还原稳定性。
+  2. 实网日志中新增出现 `NHK WORLD-JAPAN`、`Easy Japanese「やさしい日本語」`、`ビジュアル検索(画像検索)とは?` 等 Bing 界面噪音词。
+- 回滚点：`942286b`。
