@@ -467,6 +467,17 @@ _SOCIAL_ATTRIBUTION_RE = re.compile(
     r'^[^\s:：]{1,32}\s+on\s+(?:X|Twitter)\s*[:：]\s*"?\s*(?:RT\s+@[A-Za-z0-9_]{1,20}\s*[:：]\s*"?\s*)?',
     re.I,
 )
+# Gallery site breadcrumbs appended by Google Lens/Bing ("... » nhentai", "... » hitomi")
+_SITE_BREADCRUMB_SUFFIX_RE = re.compile(
+    r"\s*[»«]\s*(?:nhentai|hitomi|e-?hentai|exhentai|imhentai|hentai[a-z0-9-]*|doujin[a-z0-9-]*)(?:\.[a-z]{2,6})?.*$",
+    re.I,
+)
+# nHentai bilingual title separator U+4E28 ('丨') ONLY at a Latin <-> CJK/kana boundary.
+# Never split CJK-to-CJK so normal Chinese titles containing '丨' stay intact.
+_CROSS_SCRIPT_GUN_SPLIT_RE = re.compile(
+    r"(?<=[A-Za-z0-9])\s*\u4e28\s*(?=[\u3040-\u30ff\u4e00-\u9fff])"
+    r"|(?<=[\u3040-\u30ff\u4e00-\u9fff])\s*\u4e28\s*(?=[A-Za-z0-9])"
+)
 
 
 def _repair_truncated_brackets(text: str) -> str:
@@ -1094,6 +1105,7 @@ def extract_clues_from_hits(hits: Iterable[UpstreamHit], max_auto_queries: int =
                 # single token that JM could never match; replacing with spaces lets the
                 # real title surface as its own segment.
                 work_str = re.sub(r"_+", " ", repaired)
+                work_str = _SITE_BREADCRUMB_SUFFIX_RE.sub("", work_str).strip()
                 if re.match(r"^\s*(?:\([^)]*\)\s*)?[\[\(【]", work_str):
                     c_b, a_b, clean_b = strip_doujin_brackets(work_str)
                     _collect_creator(parsed_circles, c_b)
@@ -1101,7 +1113,12 @@ def extract_clues_from_hits(hits: Iterable[UpstreamHit], max_auto_queries: int =
                     if clean_b:
                         work_str = clean_b
 
-                for seg in WEB_TITLE_SPLIT_RE.split(work_str):
+                raw_segs = [
+                    part
+                    for piece in WEB_TITLE_SPLIT_RE.split(work_str)
+                    for part in _CROSS_SCRIPT_GUN_SPLIT_RE.split(piece)
+                ]
+                for seg in raw_segs:
                     seg = re.sub(
                         r"^(?:[a-z0-9-]+\.[a-z]{2,8}|X|Bilibili|pixiv|HentaiPaw|HentaiEra|HentaiFox|"
                         r"IMHentai|HentaiRead|Hentai2Read|Tsumino|Pururin|SimplyHentai|ERO-CLUSTER|"

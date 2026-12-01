@@ -601,3 +601,19 @@
 ### Notes
 - 改动文件：`app/server.py`、`app/engines/vlm.py`、`tests/test_vlm_and_bridge.py`。
 - 回滚点：`592b6ba`。
+
+
+## 2026-12-01 - Task: 定向剥离 nHentai 站点后缀并安全切分跨语种丨标题
+
+### What was done
+- `app/jm/clue_extractor.py`（未修改高风险正则 `WEB_TITLE_SPLIT_RE`）：
+  1. 新增 `_SITE_BREADCRUMB_SUFFIX_RE`，在网页线索分段前剥离 Google Lens / Bing 卡片末尾附带的画廊面包屑后缀（如 `» nhentai`、`» hitomi`），避免污染精确中文标题（如 V19 与 V24）。
+  2. 新增 `_CROSS_SCRIPT_GUN_SPLIT_RE`，仅在「拉丁字母数字 ↔ 中日文」的跨语种边界处按 `丨`（U+4E28）切分双语标题（如 `Itagaki shisutomo unmei wa shisezu丨板垣已死命运不死`），绝不拆开纯中文标题内部包含的 `丨`。
+
+### Testing
+- `.venv\Scripts\python.exe -m pytest -q` → `127 passed, 8 skipped, 1 warning in 15.80s`（在 `tests/test_clue_extractor.py` 新增 `test_nhentai_breadcrumb_strip_and_cross_script_gun_split`，验证双语 `丨` 切分、面包屑剥离与纯中文 `丨` 保留；15 题离线冻结夹具全部通过）。
+- 实网 V19 单例与 25 例全量 `--compare`：未验证（缺少 `JM_VLM_*` 凭据且未运行实网全量评测）。
+
+### Notes
+- 改动文件：`app/jm/clue_extractor.py`、`tests/test_clue_extractor.py`。
+- 回滚点：`61229bc`。

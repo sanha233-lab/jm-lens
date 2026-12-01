@@ -531,6 +531,34 @@ def test_vlm_lower_initial_weight_and_synthesized_no_fake_consensus():
     assert corr_clue.weight > by_echo["性知識イミダス"].weight
 
 
+def test_nhentai_breadcrumb_strip_and_cross_script_gun_split():
+    hits = [
+        UpstreamHit(
+            engine="google_lens",
+            title="Itagaki shisutomo unmei wa shisezu丨板垣已死命运不死» nhentai",
+            similarity=88.0,
+        ),
+        UpstreamHit(
+            engine="google_lens",
+            title="軟軟是壞孩子 » nhentai",
+            similarity=78.0,
+        ),
+        UpstreamHit(
+            engine="google_lens",
+            title="正常中文丨不拆分标题",
+            similarity=78.0,
+        ),
+    ]
+    _, all_c = extract_clues_from_hits(hits, max_auto_queries=10)
+    queries = {c.query for c in all_c}
+
+    assert "板垣已死命运不死" in queries
+    assert "板垣已死命運不死" in queries
+    assert "軟軟是壞孩子" in queries
+    assert "正常中文丨不拆分标题" in queries
+    assert not any("»" in q or "nhentai" in q.lower() for q in queries)
+
+
 
 
 
