@@ -298,3 +298,22 @@ def test_deep_expansion_runs_textless_retry_when_w1_weak(monkeypatch):
     )
     assert len(lens_calls) == 1
     assert len(eh_calls) == 0
+
+
+def test_search_accepts_optional_hint_author(tmp_path: Path):
+    client, _ = _make_test_client(tmp_path)
+    img_bytes = _make_sample_png_bytes(with_borders=False)
+    start = client.post(
+        "/api/search",
+        files={"file": ("niche.png", img_bytes, "image/png")},
+        data={"auto_trim": "false", "hint_author": "追加作者X"},
+    )
+    assert start.status_code == 200
+    job_id = start.json()["job_id"]
+    stream_resp = client.get(f"/api/search/stream/{job_id}")
+    assert stream_resp.status_code == 200
+    assert "event: clues_ready" in stream_resp.text
+    assert "追加作者X" in stream_resp.text
+    assert "指定画师/社团" in stream_resp.text
+    assert "event: complete" in stream_resp.text
+    assert "422866" in stream_resp.text

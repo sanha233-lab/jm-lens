@@ -50,6 +50,8 @@ from app.jm.client import JmClientWrapper
 from app.jm.clue_extractor import extract_clues_from_engine_results
 from app.jm.matcher import (
     build_jm_web_url,
+    collect_niche_creator_leads,
+    expand_niche_author_candidates,
     group_candidate_versions,
     match_clues_to_jm,
     rank_manual_jm_results,
@@ -406,6 +408,7 @@ def create_app(
         engines_json: str | None = Form(default=None),
         source_label: str | None = Form(default=None),
         search_mode: str | None = Form(default=None),
+        hint_author: str | None = Form(default=None),
     ) -> dict[str, Any]:
         cfg = cfg_mgr.load()
         try:
@@ -456,6 +459,33 @@ def create_app(
         job = SearchJob(job_id=job_id, query_bytes=search_bytes)
         jobs[job_id] = job
         final_label = (source_label or inferred_label or "截图搜索")[:100]
+        clean_hint = (hint_author or "").strip()[:80]
+
+        def _inject_hint_clue(
+            auto_list: list[ExtractedClue],
+            all_list: list[ExtractedClue],
+        ) -> tuple[list[ExtractedClue], list[ExtractedClue]]:
+            if not clean_hint:
+                return auto_list, all_list
+            hint_clue = ExtractedClue(
+                query=clean_hint,
+                kind="author",
+                weight=1.35,
+                source_engine="user_hint",
+                source_engines=["user_hint"],
+                label="指定画师/社团",
+            )
+            new_auto = (
+                [hint_clue, *auto_list]
+                if all(c.query.casefold() != clean_hint.casefold() for c in auto_list)
+                else list(auto_list)
+            )
+            new_all = (
+                [hint_clue, *all_list]
+                if all(c.query.casefold() != clean_hint.casefold() for c in all_list)
+                else list(all_list)
+            )
+            return new_auto, new_all
 
         def _extract_ocr_dialogue_lines(results: list[EngineResult], clues_list: list[ExtractedClue]) -> list[str]:
             lines: list[str] = []
@@ -507,6 +537,7 @@ def create_app(
                     )
                     job.emit("stage", {"stage": "clues", "message": "正在提炼核心书名、画师与繁简线索..."})
                     auto_queries, all_clues = extract_clues_from_engine_results(engine_results)
+                    auto_queries, all_clues = _inject_hint_clue(auto_queries, all_clues)
                     job.emit(
                         "clues_ready",
                         {
@@ -565,6 +596,7 @@ def create_app(
                                 job.emit("engine_done", er.model_dump())
 
                     auto_q1, all_clues1 = extract_clues_from_engine_results(merged_results, max_auto_queries=6)
+                    auto_q1, all_clues1 = _inject_hint_clue(auto_q1, all_clues1)
                     job.ocr_lines = _extract_ocr_dialogue_lines(merged_results, all_clues1)
                     job.emit(
                         "clues_ready",
@@ -703,6 +735,7 @@ def create_app(
                                     job.emit("engine_done", er.model_dump())
 
                             auto_q2, all_clues = extract_clues_from_engine_results(engine_results, max_auto_queries=10)
+                            auto_q2, all_clues = _inject_hint_clue(auto_q2, all_clues)
 
                             # JM's index holds Chinese/Japanese titles only, so a romaji or
                             # English title can never match however accurate it is. The VLM
@@ -771,6 +804,9 @@ def create_app(
                                 },
                             )
 
+                            async def _on_verify_progress(prog: dict[str, Any]) -> None:
+                                job.emit("verify_progress", prog)
+
                             if will_verify:
                                 job.emit(
                                     "stage",
@@ -779,9 +815,6 @@ def create_app(
                                         "message": "第 3 波：正在抽检 Top 候选本子内页进行视觉实锤比对...",
                                     },
                                 )
-
-                                async def _on_verify_progress(prog: dict[str, Any]) -> None:
-                                    job.emit("verify_progress", prog)
 
                                 verified_cands = await verify_candidates_pages(
                                     candidates=jm_candidates,
@@ -802,6 +835,83 @@ def create_app(
                                         "candidates": [c.model_dump() for c in jm_candidates],
                                     },
                                 )
+
+                            if (
+                                cfg.enable_page_verify
+                                and hasattr(jm, "fetch_page_image")
+                                and not any(c.page_match and c.page_match.verified for c in jm_candidates)
+                            ):
+                                creator_leads = collect_niche_creator_leads(
+                                    all_clues,
+                                    all_hits,
+                                    jm_candidates,
+                                    hint_author=clean_hint,
+                                    max_creators=3,
+                                )
+                                if creator_leads:
+                                    scanned_ids = {c.album_id for c in jm_candidates} | {
+                                        a.album_id for c in jm_candidates for a in c.alt_versions
+                                    }
+                                    niche_cands = await expand_niche_author_candidates(
+                                        creator_leads,
+                                        scanned_ids,
+                                        jm,
+                                        cfg,
+                                        favorite_ids=fav_ids,
+                                        search_cache=jm_search_cache,
+                                        max_per_creator=12,
+                                        max_total=12,
+                                        hint_author=clean_hint,
+                                    )
+                                    if niche_cands:
+                                        job.emit(
+                                            "stage",
+                                            {
+                                                "stage": "verify",
+                                                "message": f"常规候选未实锤，按画师顺藤摸瓜比对 {len(niche_cands)} 部关联作品...",
+                                            },
+                                        )
+                                        niche_cfg = cfg.model_copy(
+                                            update={
+                                                "page_verify_top_n": min(6, len(niche_cands)),
+                                                "page_verify_budget_sec": min(
+                                                    30, max(12, int(cfg.page_verify_budget_sec * 0.35))
+                                                ),
+                                            }
+                                        )
+                                        checked_niche = await verify_candidates_pages(
+                                            candidates=niche_cands,
+                                            query_img=trimmed_img,
+                                            query_ocr_lines=job.ocr_lines,
+                                            jm_client=jm,
+                                            cfg=niche_cfg,
+                                            thumbs_dir=resolved_thumbs,
+                                            job_id=job_id,
+                                            on_progress=_on_verify_progress,
+                                        )
+                                        verified_niche = [
+                                            c for c in checked_niche if c.page_match and c.page_match.verified
+                                        ]
+                                        for vc in verified_niche:
+                                            if "画师顺藤摸瓜实锤" not in vc.match_reasons:
+                                                vc.match_reasons.append("画师顺藤摸瓜实锤")
+                                        if verified_niche or clean_hint:
+                                            additions = verified_niche if verified_niche else checked_niche[:6]
+                                            merged_cands = list(jm_candidates)
+                                            existing_aid_set = {c.album_id for c in merged_cands}
+                                            for nc in additions:
+                                                if nc.album_id not in existing_aid_set:
+                                                    merged_cands.append(nc)
+                                                    existing_aid_set.add(nc.album_id)
+                                            jm_candidates = _apply_grouping(merged_cands)
+                                            job.emit(
+                                                "jm_done",
+                                                {
+                                                    "wave": 3,
+                                                    "is_final": True,
+                                                    "candidates": [c.model_dump() for c in jm_candidates],
+                                                },
+                                            )
 
                 created_at = utc_now_iso()
                 payload = SearchPayload(

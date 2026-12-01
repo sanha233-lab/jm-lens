@@ -686,6 +686,71 @@ def test_uncorroborated_vlm_scores_below_visual_engine_and_no_self_visual_bonus(
     assert "多引擎交叉印证" not in r_vlm
 
 
+def test_collect_niche_creator_leads_respects_hint_sweep_guard_and_dedup():
+    from app.jm.matcher import collect_niche_creator_leads
+
+    all_clues = [
+        ExtractedClue(query="不確定", kind="author", weight=1.2, source_engine="yandex"),
+        ExtractedClue(query="eh_sweep_artist", kind="author", weight=1.08, source_engine="ehentai"),
+        ExtractedClue(query="low_conf_creator", kind="author", weight=0.70, source_engine="saucenao"),
+        ExtractedClue(query="HintArtist", kind="author", weight=0.90, source_engine="bing"),
+    ]
+    hits = [
+        UpstreamHit(engine="ehentai", title="Work 1", author="eh_sweep_artist"),
+        UpstreamHit(engine="ehentai", title="Work 2", author="eh_sweep_artist"),
+        UpstreamHit(engine="ehentai", title="Work 3", author="eh_sweep_artist"),
+        UpstreamHit(engine="saucenao", title="Some Hit", author="hit_only_artist"),
+    ]
+    leads = collect_niche_creator_leads(all_clues, hits, [], hint_author="HintArtist", max_creators=3)
+    assert leads[0] == "HintArtist"
+    assert "low_conf_creator" in leads
+    assert "hit_only_artist" in leads
+    assert "eh_sweep_artist" not in leads
+    assert "不確定" not in leads
+    assert len(leads) == 3
+
+
+def test_expand_niche_author_candidates_skips_scanned_and_reuses_cache():
+    from app.jm.matcher import expand_niche_author_candidates
+
+    calls: list[str] = []
+
+    class NicheJmClient:
+        async def search(self, query: str, cfg: AppConfig, page: int = 1):
+            calls.append(query)
+            if query == "HintArtist":
+                return [
+                    {"album_id": "100", "title": "[HintArtist] Already Scanned", "author": "HintArtist", "tags": []},
+                    {"album_id": "200", "title": "[HintArtist] Hidden Niche Gem", "author": "HintArtist", "tags": ["中文"]},
+                ]
+            if query == "OtherArtist":
+                return [
+                    {"album_id": "300", "title": "[OtherArtist] Side Work", "author": "OtherArtist", "tags": []},
+                ]
+            return []
+
+    cache: dict[str, list[dict]] = {
+        "otherartist": [{"album_id": "300", "title": "[OtherArtist] Side Work", "author": "OtherArtist", "tags": []}],
+    }
+    cands = asyncio.run(
+        expand_niche_author_candidates(
+            ["HintArtist", "OtherArtist"],
+            existing_album_ids={"100"},
+            jm_client=NicheJmClient(),  # type: ignore[arg-type]
+            cfg=AppConfig(),
+            search_cache=cache,
+            hint_author="HintArtist",
+        )
+    )
+    assert calls == ["HintArtist"]  # OtherArtist reused search_cache with 0 extra calls
+    by_id = {c.album_id: c for c in cands}
+    assert "100" not in by_id
+    assert by_id["200"].score == 58.0
+    assert by_id["200"].match_reasons == ["指定画师/社团检索"]
+    assert by_id["300"].score == 48.0
+    assert by_id["300"].match_reasons == ["画师顺藤摸瓜候选"]
+
+
 
 
 

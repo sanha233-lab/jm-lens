@@ -879,6 +879,7 @@ async function runImageSearch() {
   setStepperStage("upstream", "提交图片中...");
 
   try {
+    const hintAuthor = ($("hintAuthorInput")?.value || "").trim();
     const startRes = await ApiClient.startSearch({
       file: state.selectedFile,
       crop: cropper.getCropParams(),
@@ -886,6 +887,7 @@ async function runImageSearch() {
       engines: state.activeEngines,
       sourceLabel: state.sourceLabel,
       searchMode: state.searchMode,
+      hintAuthor,
     });
     state.currentJobId = startRes.job_id || "";
     state.currentThumbUrl = startRes.thumb_url || "";

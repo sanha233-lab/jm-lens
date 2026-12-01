@@ -649,3 +649,21 @@
 ### Notes
 - 改动文件：`app/image_utils.py`、`app/engines/ocr.py`、`app/engines/orchestrator.py`、`app/server.py`、`tests/test_image_utils.py`、`tests/test_ocr.py`、`tests/test_api_storage.py`。
 - 回滚点：`7b2a399`。
+
+
+## 2026-12-01 - Task: 实现画师顺藤摸瓜深度扫库与内页实锤兜底
+
+### What was done
+- `app/jm/matcher.py`：
+  1. 新增 `collect_niche_creator_leads`，在常规内页实锤失败后，依次从用户指定 `hint_author`、低权重（`>= 0.62`）非扫库画师/社团线索、原始 `hits`、以及高分候选作品中收集最多 3 位去重画师线索，且在 E-Hentai 触发目录扫库时自动屏蔽纯 `ehentai` 推荐画师。
+  2. 新增 `expand_niche_author_candidates`，复用 `search_cache` 对这些画师反查尚未扫描过的 JM 关联作品（每画师最多 12 部、总计最多 12 部），构造低初始分候选送入内页实锤。
+- `app/server.py`：`/api/search` 新增可选表单字段 `hint_author`，并注入查询线索；在第 3 波常规内页验证未命中任何 `verified` 结果时，自动拉起一轮预算受限（`page_verify_top_n <= 6`、`<= 30s`）的画师顺藤摸瓜内页实锤；仅当顺藤摸瓜实锤成功或用户显式填写了 `hint_author` 时合入候选榜单，避免干扰常规排序。
+- 前端 `web/index.html`、`web/js/api.js`、`web/js/app.js`：在开始识图按钮上方新增可选输入栏 `#hintAuthorInput`（已知画师 / 社团 / 杂志名），并在发起 `/api/search` 时透传 `hint_author`。
+
+### Testing
+- `.venv\Scripts\python.exe -m pytest -q` → `136 passed, 8 skipped, 1 warning in 15.57s`（在 `tests/test_matcher.py` 新增 2 项测试，在 `tests/test_api_storage.py` 新增 `test_search_accepts_optional_hint_author`；15 题离线冻结夹具全部通过）。
+- 实网冷门本画师扫库与 25 例全量 `--compare`：未验证（缺少 `JM_VLM_*` 凭据且未运行实网评测）。
+
+### Notes
+- 改动文件：`app/jm/matcher.py`、`app/server.py`、`web/index.html`、`web/js/api.js`、`web/js/app.js`、`tests/test_matcher.py`、`tests/test_api_storage.py`。
+- 回滚点：`ae173b4`。

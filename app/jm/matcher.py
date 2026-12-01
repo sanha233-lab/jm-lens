@@ -1109,3 +1109,151 @@ def rank_manual_jm_results(
         )
     candidates.sort(key=lambda c: -c.score)
     return candidates
+
+
+def collect_niche_creator_leads(
+    all_clues: list[ExtractedClue],
+    hits: list[UpstreamHit],
+    existing_candidates: list[JmCandidate],
+    hint_author: str = "",
+    max_creators: int = 3,
+) -> list[str]:
+    """Gather creator/circle leads (including low-confidence hits) for niche catalog sweep."""
+    leads: list[str] = []
+    seen_norm: set[str] = set()
+
+    def _try_add(raw: str) -> None:
+        val = normalize_unicode(str(raw or "")).strip()
+        if len(val) < 2 or _is_placeholder_author(val):
+            return
+        nk = to_simplified(val).casefold()
+        if not nk or nk in seen_norm:
+            return
+        seen_norm.add(nk)
+        leads.append(val)
+
+    if hint_author:
+        for part in re.split(r"[,，/\n]+", hint_author):
+            _try_add(part)
+
+    eh_catalogue_sweep = len({
+        _norm_for_match(h.title) for h in hits if h.engine == "ehentai" and h.title
+    }) >= 3
+
+    for clue in sorted(all_clues, key=lambda c: -c.weight):
+        if len(leads) >= max_creators:
+            break
+        if clue.kind not in ("author", "circle") or clue.weight < 0.62:
+            continue
+        if eh_catalogue_sweep:
+            clue_engs = {
+                e
+                for e in (clue.source_engines or ([clue.source_engine] if clue.source_engine else []))
+                if e
+            }
+            if clue_engs == {"ehentai"}:
+                continue
+        _try_add(clue.query)
+
+    for hit in hits:
+        if len(leads) >= max_creators:
+            break
+        if eh_catalogue_sweep and hit.engine == "ehentai":
+            continue
+        _try_add(hit.author)
+        if len(leads) < max_creators:
+            _try_add(hit.circle)
+
+    for cand in existing_candidates[:4]:
+        if len(leads) >= max_creators:
+            break
+        if cand.score < 45.0:
+            continue
+        _, bracket_author, _ = strip_doujin_brackets(cand.title)
+        _try_add(cand.author or bracket_author)
+
+    return leads[:max_creators]
+
+
+async def expand_niche_author_candidates(
+    creator_leads: list[str],
+    existing_album_ids: set[str],
+    jm_client: JmClientWrapper,
+    cfg: AppConfig,
+    *,
+    favorite_ids: set[str] | None = None,
+    search_cache: dict[str, list[dict[str, Any]]] | None = None,
+    max_per_creator: int = 12,
+    max_total: int = 12,
+    hint_author: str = "",
+) -> list[JmCandidate]:
+    """Search JM for unverified creator leads and return un-scanned albums for page verification."""
+    if not creator_leads:
+        return []
+
+    fav_set = favorite_ids or set()
+    hint_norms = {
+        to_simplified(normalize_unicode(part)).casefold()
+        for part in re.split(r"[,，/\n]+", hint_author or "")
+        if part.strip()
+    }
+    sem = asyncio.Semaphore(3)
+
+    async def _fetch_one(creator: str) -> tuple[str, list[dict[str, Any]]]:
+        cache_key = normalize_unicode(creator).casefold()
+        if search_cache is not None and cache_key in search_cache:
+            return creator, list(search_cache[cache_key])
+        async with sem:
+            if search_cache is not None and cache_key in search_cache:
+                return creator, list(search_cache[cache_key])
+            try:
+                rows = await asyncio.wait_for(
+                    jm_client.search(creator, cfg, page=1),
+                    timeout=max(12, cfg.request_timeout),
+                )
+                if search_cache is not None:
+                    search_cache[cache_key] = list(rows)
+                return creator, rows
+            except Exception:
+                return creator, []
+
+    results = await asyncio.gather(*(_fetch_one(c) for c in creator_leads))
+    out: list[JmCandidate] = []
+    seen_ids = set(existing_album_ids)
+
+    for creator, rows in results:
+        is_hinted = to_simplified(normalize_unicode(creator)).casefold() in hint_norms
+        added_for_creator = 0
+        for row in rows:
+            if added_for_creator >= max_per_creator or len(out) >= max_total:
+                break
+            aid = str(row.get("album_id") or "").strip()
+            if not aid or aid in seen_ids:
+                continue
+            seen_ids.add(aid)
+            added_for_creator += 1
+            title = str(row.get("title") or "").strip()
+            tags = [str(t) for t in (row.get("tags") or [])[:10]]
+            ed_label, _ = classify_edition_label(title, tags)
+            out.append(
+                JmCandidate(
+                    album_id=aid,
+                    title=title,
+                    author=str(row.get("author") or "").strip(),
+                    category=str(row.get("category") or "").strip(),
+                    tags=tags,
+                    page_count=row.get("page_count"),
+                    score=58.0 if is_hinted else 48.0,
+                    match_reasons=["指定画师/社团检索"] if is_hinted else ["画师顺藤摸瓜候选"],
+                    matched_queries=[creator],
+                    cover_url=f"/api/jm/cover/{aid}",
+                    web_url=build_jm_web_url(aid, cfg),
+                    is_favorite=(aid in fav_set),
+                    is_fallback=False,
+                    edition_label=ed_label,
+                )
+            )
+        if len(out) >= max_total:
+            break
+
+    return out

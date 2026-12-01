@@ -38,7 +38,7 @@ const ApiClient = {
     return this.request("/api/preview-preprocess", { method: "POST", body: fd });
   },
 
-  startSearch({ file, imageUrl, crop, autoTrim, engines, sourceLabel, searchMode }) {
+  startSearch({ file, imageUrl, crop, autoTrim, engines, sourceLabel, searchMode, hintAuthor }) {
     const fd = new FormData();
     if (file) fd.append("file", file);
     if (imageUrl) fd.append("image_url", imageUrl);
@@ -52,6 +52,7 @@ const ApiClient = {
     if (engines) fd.append("engines_json", JSON.stringify(engines));
     if (sourceLabel) fd.append("source_label", sourceLabel);
     if (searchMode) fd.append("search_mode", searchMode);
+    if (hintAuthor) fd.append("hint_author", hintAuthor);
     return this.request("/api/search", { method: "POST", body: fd });
   },
 
