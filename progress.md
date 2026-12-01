@@ -617,3 +617,19 @@
 ### Notes
 - 改动文件：`app/jm/clue_extractor.py`、`tests/test_clue_extractor.py`。
 - 回滚点：`61229bc`。
+
+
+## 2026-12-01 - Task: 过滤 SERP 界面噪音并补充 Google Lens 非风控轻量重试
+
+### What was done
+- `app/engines/bing.py`：在 `BING_NOISE_DOMAINS` 补充 `visualstudio.com`、`psytoolkit.org`、`wikipedia.org`、`assets.clip-studio.com`，在 `BING_GENERIC_TITLES` 补充 `visualsearch`、`visual studio code`、`視覚探索`、`視覺探索`、`视觉探索`、`探し物を見つける`、`作品検索`。
+- `app/jm/clue_extractor.py`：在 `SERP_FURNITURE_RE` 与 `_NAV_FRAGMENT_RE` 中补充高频界面垃圾词（`VisualSearch`、`視覚探索`、`探し物を見つける`、`作品検索`、`Visual Studio Code`、`Build what comes next`、`PsyToolkit`、`CLIP STUDIO ASSETS`、`Wikipedia`、`哔哩哔哩`、`AcFun弹幕视频网`、`ヨドバシ.com`、`このキャラ知ってる人教えてください`），阻止其占据 `auto_queries` 席位。
+- `app/engines/google_lens.py`：为 `search_google_lens` 增加 1 次轻量重试（仅当首轮返回空或发生非人机验证的瞬态异常且耗时 `< 14s` 时触发）；命中 `GOOGLE_CAPTCHA_BLOCKED` 立即中止绝不重试。
+
+### Testing
+- `.venv\Scripts\python.exe -m pytest -q` → `130 passed, 8 skipped, 1 warning in 16.19s`（在 `tests/test_clue_extractor.py` 新增 `test_serp_ui_chrome_filtered_out_of_clues`，在 `tests/test_clue_priority.py` 新增 `test_bing_noise_filter_blocks_serp_chrome_and_domains` 与 `test_google_lens_retries_once_on_empty_or_transient_error_but_never_on_captcha`；15 题离线冻结夹具全部通过）。
+- 实网 V07 / V09 / V22 与 25 例全量 `--compare`：未验证（缺少 `JM_VLM_*` 凭据且未运行实网全量评测）。
+
+### Notes
+- 改动文件：`app/engines/bing.py`、`app/jm/clue_extractor.py`、`app/engines/google_lens.py`、`tests/test_clue_extractor.py`、`tests/test_clue_priority.py`。
+- 回滚点：`0f19f3e`。

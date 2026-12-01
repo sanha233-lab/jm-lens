@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import re
 import tempfile
@@ -147,11 +148,38 @@ async def search_google_lens(image_bytes: bytes, cfg: AppConfig) -> EngineResult
         with open(tmp_path, "wb") as f:
             f.write(image_bytes)
 
-        timeout_ms = max(16000, min(28000, int(cfg.request_timeout) * 1000))
-        final_url, raw_items = await run_with_browser(
-            cfg,
-            lambda page: _query_google_lens_page(page, tmp_path, timeout_ms),
-        )
+        base_timeout_ms = max(16000, min(28000, int(cfg.request_timeout) * 1000))
+        final_url = ""
+        raw_items: list[dict[str, str]] = []
+        last_exc: Exception | None = None
+        for attempt in range(2):
+            elapsed_so_far = time.perf_counter() - start
+            attempt_timeout_ms = (
+                base_timeout_ms
+                if attempt == 0
+                else max(8000, min(14000, int((25.0 - elapsed_so_far) * 1000)))
+            )
+            try:
+                final_url, raw_items = await run_with_browser(
+                    cfg,
+                    lambda page, t_ms=attempt_timeout_ms: _query_google_lens_page(page, tmp_path, t_ms),
+                )
+                last_exc = None
+                if raw_items:
+                    break
+            except Exception as exc:
+                if "GOOGLE_CAPTCHA_BLOCKED" in str(exc):
+                    raise
+                last_exc = exc
+
+            elapsed_so_far = time.perf_counter() - start
+            if attempt == 0 and elapsed_so_far < 14.0:
+                await asyncio.sleep(0.6)
+            else:
+                break
+
+        if last_exc is not None and not raw_items:
+            raise last_exc
 
         hits: list[UpstreamHit] = []
         seen_titles: set[str] = set()

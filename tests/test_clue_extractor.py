@@ -559,6 +559,36 @@ def test_nhentai_breadcrumb_strip_and_cross_script_gun_split():
     assert not any("»" in q or "nhentai" in q.lower() for q in queries)
 
 
+def test_serp_ui_chrome_filtered_out_of_clues():
+    noise_items = [
+        "視覚探索",
+        "探し物を見つける",
+        "作品検索",
+        "VisualSearch",
+        "Visual Studio Code",
+        "Build what comes next",
+        "PsyToolkit",
+        "Wikipedia",
+        "CLIP STUDIO ASSETS",
+        "哔哩哔哩",
+        "AcFun弹幕视频网",
+        "ヨドバシ.com",
+        "このキャラ知ってる人教えてください",
+    ]
+    hits = [UpstreamHit(engine="bing", title=item, similarity=88.0) for item in noise_items]
+    hits.append(UpstreamHit(engine="ehentai", title="[みさお。] しまい×きょーだい", author="みさお。", similarity=92.0))
+
+    auto_q, all_c = extract_clues_from_hits(hits, max_auto_queries=10)
+    all_queries = {c.query for c in all_c}
+    auto_queries = {c.query for c in auto_q}
+
+    for bad in noise_items:
+        assert bad not in all_queries
+        assert bad not in auto_queries
+    assert "しまい×きょーだい" in all_queries
+    assert "しまい×きょーだい" in auto_queries
+
+
 
 
 

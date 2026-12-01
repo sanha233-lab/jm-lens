@@ -24,6 +24,10 @@ BING_NOISE_DOMAINS = (
     "learn.microsoft.com",
     "chromewebstore.google.com",
     "addons.mozilla.org",
+    "visualstudio.com",
+    "psytoolkit.org",
+    "wikipedia.org",
+    "assets.clip-studio.com",
 )
 
 BING_GENERIC_TITLES = (
@@ -32,6 +36,13 @@ BING_GENERIC_TITLES = (
     "search images - bing",
     "bing images",
     "search - microsoft bing",
+    "visualsearch",
+    "visual studio code",
+    "視覚探索",
+    "視覺探索",
+    "视觉探索",
+    "探し物を見つける",
+    "作品検索",
 )
 
 

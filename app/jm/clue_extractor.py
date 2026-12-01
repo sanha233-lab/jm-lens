@@ -61,14 +61,18 @@ SERP_FURNITURE_RE = re.compile(
     r"(?:image\s+search\s+engine|reverse\s+image\s+search|visual\s+search|"
     r"find\s+similar\s+images?|similar\s+images?\s+search|pic\s*detective|"
     r"guru99|mangafreak|tineye|weblio|英和辞書|"
-    r"百度知道|求完整漫画|求漫畫|search\s+results\s+for|意味[・·]?読み方|読み方[・·]?表現)",
+    r"百度知道|求完整漫画|求漫畫|search\s+results\s+for|意味[・·]?読み方|読み方[・·]?表現|"
+    r"visualsearch|視覚探索|視覺探索|视觉探索|探し物を見つける|visual\s+studio\s+code|"
+    r"build\s+what\s+comes\s+next|psytoolkit|clip\s+studio\s+assets|このキャラ知ってる人教えてください)",
     re.I,
 )
 # Pagination / site-chrome fragments that surface as "titles" in web-engine snippets
 _NAV_FRAGMENT_RE = re.compile(
     r"^(?:page\s+\d+\s+(?:of|/)\s+\d+|page\s+\d+|\d+\s+(?:results?|pages?)|"
     r"画像検索|畫像檢索|画像检索|图像检索|圖像檢索|サイト内検索|トップページ|"
-    r"コミックDAYS|マンガUP[!！]?|コミックシーモア|めちゃコミック|カドコミ)$",
+    r"コミックDAYS|マンガUP[!！]?|コミックシーモア|めちゃコミック|カドコミ|"
+    r"作品検索|作品檢索|作品检索|wikipedia|ウィキペディア|维基百科|維基百科|"
+    r"哔哩哔哩|嗶哩嗶哩|acfun弹幕视频网|acfun彈幕視頻網|ヨドバシ\.com)$",
     re.I,
 )
 
