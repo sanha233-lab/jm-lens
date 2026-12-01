@@ -55,12 +55,23 @@ jm-lens/
 ├─ scripts/
 │  ├─ build_exe.py          # 图标生成与 PyInstaller 绿色便携打包脚本
 │  └─ eval_benchmark.py     # 离线批测脚本
+├─ benchmark/               # 25 例真实题库评测入口与用例清单
 ├─ tests/                   # 单元测试与 API 集成测试
+├─ docs/                    # 交接文档、引擎边界与夹具说明
 ├─ assets/                  # 应用图标资源 (icon.ico)
 ├─ LICENSE                  # MIT 开源协议
 ├─ pyproject.toml           # 项目元信息与 pytest 配置
 └─ requirements.txt         # Python 运行与打包依赖
 ```
+
+---
+
+## 文档
+
+- [`docs/HANDOFF.md`](docs/HANDOFF.md) — **交接文档**。当前真实成绩、分层能力数据、已被证伪的方向、已知缺陷与下一步优先级。接手前先读这一份。
+- [`docs/engine-capability-boundary.md`](docs/engine-capability-boundary.md) — 各识别引擎的能力边界与失效场景。
+- [`docs/testing-fixtures.md`](docs/testing-fixtures.md) — 离线测试夹具说明。
+- [`benchmark/`](benchmark/) — 25 例真实题库的评测入口、用例清单与构建脚本。
 
 ---
 

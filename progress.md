@@ -507,3 +507,25 @@
 
 
 
+
+## 2026-12-01 - Task: 编写交接文档并把评测资产纳入仓库
+
+### What was done
+- 为移交其他接手方编写交接文档 docs/HANDOFF.md，覆盖项目定位、当前真实成绩、分层能力数据、环境与凭据约束、代码地图、三个关键门限、评测操作方式、已证伪方向清单、三个已知可修缺陷、开发约定与下一步优先级。
+- 把原本只存在于仓库外的评测工程收敛进仓库：新增 benchmark/ 目录，纳入评测入口、题库构建脚本和 25 例用例清单。
+- 移除两个评测脚本中硬编码的本机仓库绝对路径，改为 JM_REPO_ROOT 环境变量加自动探测；WD14 模型目录同步改为 JM_WD14_DIR 可覆盖并默认指向仓库内 data/models，不再依赖 dist 产物。
+- README 补充 benchmark/ 与 docs/ 目录说明，并新增「文档」区块指向交接文档。
+
+### Testing
+- pytest：119 passed / 8 skipped（未触碰 app/ 下任何源码，仅新增 benchmark/ 与文档）。
+- python -m py_compile benchmark/run_benchmark.py benchmark/build_benchmark.py：通过。
+- 未执行新的基准运行；本次所有成绩数据均引用既有报告 final_full_report.json、final4b_report.json，未产生新测量。
+
+### Notes
+- 新增 docs/HANDOFF.md：交接文档，含分层成绩与已证伪方向清单。
+- 新增 benchmark/run_benchmark.py：评测入口，源自仓库外 run_benchmark_15.py，改路径解析与默认清单。
+- 新增 benchmark/build_benchmark.py：题库构建脚本，源自仓库外 build_benchmark_v2.py，改路径解析。
+- 新增 benchmark/manifest_v2.json：25 例用例清单，不含图片。
+- 修改 README.md：目录树与文档区块。
+- 题库图片 cases_v2/（5.3MB，25 张）仍为外置资产，未纳入仓库，交接文档已说明补齐方式。
+- 回滚点：69e488e。

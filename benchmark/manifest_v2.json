@@ -1,0 +1,452 @@
+[
+  {
+    "case_id": "V01",
+    "scenario": "V01_cover_full",
+    "variant": "cover_full",
+    "expect_recall": true,
+    "difficulty": "easy",
+    "album_id": "1493543",
+    "title": "[老夫梓自購][噓つき屋 (大噓)] 通勤道中であの娘がみだらな行為をしてくる話10",
+    "author": "大噓",
+    "work_key": "通勤道中であの娘がみだらな行为をしてくる话10",
+    "page_index": 1,
+    "total_pages": 43,
+    "image_size": [
+      960,
+      1354
+    ],
+    "image_file": "cases_v2/V01.jpg"
+  },
+  {
+    "case_id": "V02",
+    "scenario": "V02_cover_full",
+    "variant": "cover_full",
+    "expect_recall": true,
+    "difficulty": "easy",
+    "album_id": "1450292",
+    "title": "[翁計畫 (師走の翁)] 本校の全女子生徒の上の口と下の口は仲良し放題だって知ってるのは俺だけ？！その2",
+    "author": "師走の翁",
+    "work_key": "本校の全女子生徒の上の口と下の口は仲良し放题だって知ってるのは俺だけその2",
+    "page_index": 1,
+    "total_pages": 87,
+    "image_size": [
+      1280,
+      961
+    ],
+    "image_file": "cases_v2/V02.jpg"
+  },
+  {
+    "case_id": "V03",
+    "scenario": "V03_cover_full",
+    "variant": "cover_full",
+    "expect_recall": true,
+    "difficulty": "easy",
+    "album_id": "1474298",
+    "title": "這才像露露卡嘛![欶瀾漢化組] (C108) [Cat FooD (なぱた)] るるかっぽいの! (名探偵プリキュア!) [中國翻譯]",
+    "author": "なぱた",
+    "work_key": "这才像露露卡嘛るるかっぽいの",
+    "page_index": 1,
+    "total_pages": 24,
+    "image_size": [
+      1000,
+      1400
+    ],
+    "image_file": "cases_v2/V03.jpg"
+  },
+  {
+    "case_id": "V04",
+    "scenario": "V04_cover_full",
+    "variant": "cover_full",
+    "expect_recall": true,
+    "difficulty": "easy",
+    "album_id": "1472880",
+    "title": "(C108) [HIGH：LAND (高嶋しょあ)] 放課後共犯者 (ブルーアーカイブ) [DL版]",
+    "author": "高嶋しょあ",
+    "work_key": "放课后共犯者",
+    "page_index": 1,
+    "total_pages": 32,
+    "image_size": [
+      991,
+      1400
+    ],
+    "image_file": "cases_v2/V04.jpg"
+  },
+  {
+    "case_id": "V05",
+    "scenario": "V05_cover_full",
+    "variant": "cover_full",
+    "expect_recall": true,
+    "difficulty": "easy",
+    "album_id": "1491519",
+    "title": "[きょくちょ] メイド教育。ー冇落貴族 瑠璃川椿ー [中國翻譯] [無修正] [DL版]",
+    "author": "きょくちょ",
+    "work_key": "メイド教育ー冇落贵族瑠璃川椿ー",
+    "page_index": 1,
+    "total_pages": 196,
+    "image_size": [
+      986,
+      1400
+    ],
+    "image_file": "cases_v2/V05.jpg"
+  },
+  {
+    "case_id": "V06",
+    "scenario": "V06_cover_full",
+    "variant": "cover_full",
+    "expect_recall": true,
+    "difficulty": "easy",
+    "album_id": "1445249",
+    "title": "[DISTANCE] 美～ちく",
+    "author": "DISTANCE",
+    "work_key": "美ちく",
+    "page_index": 1,
+    "total_pages": 204,
+    "image_size": [
+      960,
+      388
+    ],
+    "image_file": "cases_v2/V06.jpg"
+  },
+  {
+    "case_id": "V07",
+    "scenario": "V07_cover_full",
+    "variant": "cover_full",
+    "expect_recall": true,
+    "difficulty": "easy",
+    "album_id": "1488106",
+    "title": "[砂狠漢化組] [みさお。] しまい×きょーだい (COMIC LO 2026年12月號) [中國翻譯] [DL版]",
+    "author": "みさお。",
+    "work_key": "しまいきょーだい",
+    "page_index": 1,
+    "total_pages": 38,
+    "image_size": [
+      991,
+      1400
+    ],
+    "image_file": "cases_v2/V07.jpg"
+  },
+  {
+    "case_id": "V08",
+    "scenario": "V08_cover_full",
+    "variant": "cover_full",
+    "expect_recall": true,
+    "difficulty": "easy",
+    "album_id": "1060355",
+    "title": "[伊月クロ] しーくれっとたいむ [中國翻譯] [無修正] [DL版]",
+    "author": "伊月クロ",
+    "work_key": "しーくれっとたいむ",
+    "page_index": 1,
+    "total_pages": 197,
+    "image_size": [
+      960,
+      1362
+    ],
+    "image_file": "cases_v2/V08.jpg"
+  },
+  {
+    "case_id": "V09",
+    "scenario": "V09_cover_thumb",
+    "variant": "cover_thumb",
+    "expect_recall": true,
+    "difficulty": "medium",
+    "album_id": "1216994",
+    "title": "COMIC BAVEL 2021年2月號 [中國翻譯] [無修正] [DL版]",
+    "author": "ささちん",
+    "work_key": "comicbavel2021年2月号",
+    "page_index": 0,
+    "total_pages": 0,
+    "image_size": [
+      400,
+      400
+    ],
+    "image_file": "cases_v2/V09.jpg"
+  },
+  {
+    "case_id": "V10",
+    "scenario": "V10_cover_thumb",
+    "variant": "cover_thumb",
+    "expect_recall": true,
+    "difficulty": "medium",
+    "album_id": "1492710",
+    "title": "COMIC BAVEL 2018年11月號 [中國翻譯] [無修正] [DL版]",
+    "author": "altoseneka",
+    "work_key": "comicbavel2018年11月号",
+    "page_index": 0,
+    "total_pages": 0,
+    "image_size": [
+      400,
+      400
+    ],
+    "image_file": "cases_v2/V10.jpg"
+  },
+  {
+    "case_id": "V11",
+    "scenario": "V11_cover_thumb",
+    "variant": "cover_thumb",
+    "expect_recall": true,
+    "difficulty": "medium",
+    "album_id": "1449763",
+    "title": "[雛咲葉] 君がギャルになった理由。 (コミック エグゼ 71) [中國翻譯] [DL版]",
+    "author": "雛咲葉",
+    "work_key": "君がギャルになった理由",
+    "page_index": 0,
+    "total_pages": 0,
+    "image_size": [
+      400,
+      400
+    ],
+    "image_file": "cases_v2/V11.jpg"
+  },
+  {
+    "case_id": "V12",
+    "scenario": "V12_cover_thumb",
+    "variant": "cover_thumb",
+    "expect_recall": true,
+    "difficulty": "medium",
+    "album_id": "582105",
+    "title": "[貓島漢化組] (C103) [BLANK802. (はまじあき)] 先生、○○のお時間です！3じかんめ (ブルーアーカイブ) [中國翻譯]",
+    "author": "はまじあき",
+    "work_key": "先生のお时间です3じかんめ",
+    "page_index": 0,
+    "total_pages": 0,
+    "image_size": [
+      400,
+      400
+    ],
+    "image_file": "cases_v2/V12.jpg"
+  },
+  {
+    "case_id": "V13",
+    "scenario": "V13_cover_thumb",
+    "variant": "cover_thumb",
+    "expect_recall": true,
+    "difficulty": "medium",
+    "album_id": "1454853",
+    "title": "[XY個人翻譯] [Digital] [むしゃぶる (武者サブ)] 好きになったらダメ、なのに-人妻の幼馴染-",
+    "author": "武者サブ",
+    "work_key": "好きになったらダメなのに人妻の幼驯染",
+    "page_index": 0,
+    "total_pages": 0,
+    "image_size": [
+      400,
+      400
+    ],
+    "image_file": "cases_v2/V13.jpg"
+  },
+  {
+    "case_id": "V14",
+    "scenario": "V14_cover_mobile",
+    "variant": "cover_mobile",
+    "expect_recall": true,
+    "difficulty": "medium",
+    "album_id": "1493895",
+    "title": "[禁漫漢化組](C108)[AIR BOX(YU-TA)]性欲ショートショート ―いろいろえっちなまとめ本―[中國翻譯]",
+    "author": "YU-TA",
+    "work_key": "性欲ショートショートいろいろえっちなまとめ本",
+    "page_index": 1,
+    "total_pages": 55,
+    "image_size": [
+      900,
+      1437
+    ],
+    "image_file": "cases_v2/V14.jpg"
+  },
+  {
+    "case_id": "V15",
+    "scenario": "V15_cover_mobile",
+    "variant": "cover_mobile",
+    "expect_recall": true,
+    "difficulty": "medium",
+    "album_id": "1216997",
+    "title": "COMIC BAVEL 2021年3月號 [中國翻譯] [無修正] [DL版]",
+    "author": "ぴょん吉",
+    "work_key": "comicbavel2021年3月号",
+    "page_index": 1,
+    "total_pages": 367,
+    "image_size": [
+      900,
+      1435
+    ],
+    "image_file": "cases_v2/V15.jpg"
+  },
+  {
+    "case_id": "V16",
+    "scenario": "V16_cover_mobile",
+    "variant": "cover_mobile",
+    "expect_recall": true,
+    "difficulty": "medium",
+    "album_id": "1243121",
+    "title": "[あくびにうむ] ぷにすべもっちり性長期 [DL版]",
+    "author": "あくびにうむ",
+    "work_key": "ぷにすべもっちり性长期",
+    "page_index": 1,
+    "total_pages": 215,
+    "image_size": [
+      900,
+      1419
+    ],
+    "image_file": "cases_v2/V16.jpg"
+  },
+  {
+    "case_id": "V17",
+    "scenario": "V17_cover_mobile",
+    "variant": "cover_mobile",
+    "expect_recall": true,
+    "difficulty": "medium",
+    "album_id": "1438270",
+    "title": "[gemma4機翻][前島龍] 「陸上女子の性事情」COMIC LOE VOL.25 LOE 陸上少女のユニフォームH",
+    "author": "前島龍",
+    "work_key": "陆上女子の性事情comicloevol25loe陆上少女のユニフォームh",
+    "page_index": 1,
+    "total_pages": 26,
+    "image_size": [
+      900,
+      1413
+    ],
+    "image_file": "cases_v2/V17.jpg"
+  },
+  {
+    "case_id": "V18",
+    "scenario": "V18_page_full",
+    "variant": "page_full",
+    "expect_recall": true,
+    "difficulty": "medium",
+    "album_id": "1454224",
+    "title": "傲嬌風紀委員和金發美少女留學生跟我許下♡愛的誓言 [白楊漢化組] [しゅにち關數 (しゅにち, 武田弘光)] クロスマイハート〜ツンデレ風紀委員と金髪美少女留學生〜 [中國翻譯] [DL版]",
+    "author": "しゅにち",
+    "work_key": "傲娇风纪委员和金发美少女留学生跟我许下爱的誓言クロスマイハートツンデレ风纪委员と金发美少女留学生",
+    "page_index": 26,
+    "total_pages": 51,
+    "image_size": [
+      960,
+      1353
+    ],
+    "image_file": "cases_v2/V18.jpg"
+  },
+  {
+    "case_id": "V19",
+    "scenario": "V19_page_full",
+    "variant": "page_full",
+    "expect_recall": true,
+    "difficulty": "medium",
+    "album_id": "1449992",
+    "title": "板垣已死命運不死 [角都九陽個人漢化] (C107) [Erodorian (イロリ)] 板垣死ストモ運命ハ死セズ",
+    "author": "イロリ",
+    "work_key": "板垣已死命运不死板垣死ストモ运命ハ死セズ",
+    "page_index": 10,
+    "total_pages": 19,
+    "image_size": [
+      979,
+      1400
+    ],
+    "image_file": "cases_v2/V19.jpg"
+  },
+  {
+    "case_id": "V20",
+    "scenario": "V20_page_full",
+    "variant": "page_full",
+    "expect_recall": true,
+    "difficulty": "medium",
+    "album_id": "1479169",
+    "title": "[むおとラボ (むおと)] 生意氣メイドにかくしてたえっちな本が見つかってばかにされながらえっちする話。2 [中國翻譯] [DL版]",
+    "author": "むおと",
+    "work_key": "生意气メイドにかくしてたえっちな本が见つかってばかにされながらえっちする话2",
+    "page_index": 17,
+    "total_pages": 33,
+    "image_size": [
+      960,
+      1355
+    ],
+    "image_file": "cases_v2/V20.jpg"
+  },
+  {
+    "case_id": "V21",
+    "scenario": "V21_page_full",
+    "variant": "page_full",
+    "expect_recall": true,
+    "difficulty": "medium",
+    "album_id": "1470192",
+    "title": "(C108) [ぽんたろ家 (ぽんたろ)] あねぬま。～清楚なお義姉さんは僕を優しく蹂躙する～ (オリジナル) [DL版]",
+    "author": "ぽんたろ",
+    "work_key": "あねぬま清楚なお义姊さんは仆を优しく蹂躙する",
+    "page_index": 24,
+    "total_pages": 46,
+    "image_size": [
+      1007,
+      1400
+    ],
+    "image_file": "cases_v2/V21.jpg"
+  },
+  {
+    "case_id": "V22",
+    "scenario": "V22_page_full",
+    "variant": "page_full",
+    "expect_recall": true,
+    "difficulty": "medium",
+    "album_id": "1490961",
+    "title": "姉活マッチング～マチアプOLお姉さんで脫童貞♡らぶらぶ筆下ろし～ (オリジナル) [DL版]",
+    "author": "柿野なしこ",
+    "work_key": "姊活マッチングマチアプolお姊さんで脱童贞らぶらぶ笔下ろし",
+    "page_index": 22,
+    "total_pages": 43,
+    "image_size": [
+      960,
+      1355
+    ],
+    "image_file": "cases_v2/V22.jpg"
+  },
+  {
+    "case_id": "V23",
+    "scenario": "V23_page_crop",
+    "variant": "page_crop",
+    "expect_recall": false,
+    "difficulty": "hard",
+    "album_id": "1067101",
+    "title": "[RAYMON×市村鐵之助] 口止めのご褒美は男裝乙女とイチャエロです！ 第03巻",
+    "author": "RAYMON",
+    "work_key": "口止めのご褒美は男装乙女とイチャエロです第03巻",
+    "page_index": 82,
+    "total_pages": 163,
+    "image_size": [
+      768,
+      837
+    ],
+    "image_file": "cases_v2/V23.jpg"
+  },
+  {
+    "case_id": "V24",
+    "scenario": "V24_page_crop",
+    "variant": "page_crop",
+    "expect_recall": false,
+    "difficulty": "hard",
+    "album_id": "1484118",
+    "title": "[復八磨直兎] 一筆乳婚 (コミック エグゼ 75) [中國翻譯] [DL版]",
+    "author": "復八磨直兎",
+    "work_key": "一笔乳婚",
+    "page_index": 13,
+    "total_pages": 24,
+    "image_size": [
+      576,
+      623
+    ],
+    "image_file": "cases_v2/V24.jpg"
+  },
+  {
+    "case_id": "V25",
+    "scenario": "V25_page_crop",
+    "variant": "page_crop",
+    "expect_recall": false,
+    "difficulty": "hard",
+    "album_id": "1488399",
+    "title": "才冇對徐福醬的身體感興趣呢！！ [B_Meow個人漢化](C107) [サルパッチョ (わいら)] 徐福ちゃんの體なんか興味ないやい!! inトラオム (Fate/Grand Order) [中國翻譯]",
+    "author": "わいら",
+    "work_key": "才冇对徐福酱的身体感兴趣呢徐福ちゃんの体なんか兴味ないやいinトラオム",
+    "page_index": 15,
+    "total_pages": 28,
+    "image_size": [
+      720,
+      801
+    ],
+    "image_file": "cases_v2/V25.jpg"
+  }
+]
