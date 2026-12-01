@@ -21,8 +21,6 @@ DEFAULT_ENGINES: dict[str, bool] = {
     "baidu": True,
     "saucenao": True,
     "ehentai": True,
-    "ascii2d": True,
-    "iqdb": True,
     "vlm": True,
     "wd14": True,
     "animetrace": True,

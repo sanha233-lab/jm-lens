@@ -579,6 +579,113 @@ def test_cross_engine_title_consensus_bonus_in_scoring():
     assert s3 > s1
 
 
+def test_v21_same_engine_eh_stacking_does_not_bury_google_lens_truth():
+    from app.jm.clue_extractor import extract_clues_from_hits
+
+    hits = [
+        UpstreamHit(
+            engine="google_lens",
+            title="あねぬま。~清楚なお義姉さんは僕を優しく蹂躙する",
+            similarity=88.0,
+        ),
+        UpstreamHit(engine="ehentai", title="[gonza] 続・友達の母親", author="gonza", similarity=92.0, source_site="跨站 GData 还原"),
+        UpstreamHit(engine="ehentai", title="[gonza] 新・友達の母親", author="gonza", similarity=92.0, source_site="跨站 GData 还原"),
+        UpstreamHit(engine="ehentai", title="[gonza] ゾクゾク 友達の母親", author="gonza", similarity=92.0, source_site="跨站 GData 还原"),
+        UpstreamHit(engine="ehentai", title="[gonza] 続・友達の母親 新婚生活編III", author="gonza", similarity=92.0, source_site="跨站 GData 还原"),
+    ]
+    auto_q, all_c = extract_clues_from_hits(hits, max_auto_queries=10)
+
+    gonza_cand = {
+        "album_id": "1466640",
+        "title": "新．朋友的馬麻(下) [gonza] 新・友達の母親（下） [中國翻譯] [無修正] [DL版]",
+        "author": "gonza",
+        "tags": [],
+    }
+    g_score, g_reasons = score_candidate(
+        gonza_cand,
+        all_c,
+        hits,
+        ["続・友達の母親", "新・友達の母親", "ゾクゾク 友達の母親", "続・友達の母親 新婚生活編III", "gonza"],
+    )
+    assert "画师/社团完全吻合" not in g_reasons
+    assert not any("路线索交叉命中" in r for r in g_reasons)
+    assert g_score < 100.0
+
+    truth_row = {
+        "album_id": "1469294",
+        "title": "[禁漫漢化組](C108)[ぽんたろ家(ぽんたろ)]あねぬま。～清楚なお義姉さんは僕を優しく蹂躙する～[中國翻譯]",
+        "author": "ぽんたろ",
+        "tags": [],
+    }
+
+    class V21JmClient:
+        async def search(self, query: str, cfg: AppConfig, page: int = 1):
+            if "あねぬま" in query:
+                return [truth_row]
+            if "友達の母親" in query or "gonza" in query:
+                return [
+                    gonza_cand,
+                    {
+                        "album_id": "403887",
+                        "title": "[gonza] 續・友達の母親 + イラストカード [中國翻譯]",
+                        "author": "gonza",
+                        "tags": [],
+                    },
+                ]
+            return []
+
+        async def get_album_detail(self, album_id: str, cfg: AppConfig):
+            return None
+
+    cands = asyncio.run(
+        match_clues_to_jm(
+            auto_queries=auto_q,
+            all_clues=all_c,
+            hits=hits,
+            jm_client=V21JmClient(),  # type: ignore[arg-type]
+            cfg=AppConfig(),
+            expand_authors=False,
+        )
+    )
+    grouped = group_candidate_versions(cands)
+    assert grouped[0].album_id == "1469294"
+
+
+def test_uncorroborated_vlm_scores_below_visual_engine_and_no_self_visual_bonus():
+    cand_vlm = {"album_id": "292237", "title": "オフィス肉便器", "author": "", "tags": []}
+    cand_gl = {"album_id": "999001", "title": "徐福ちゃん", "author": "", "tags": []}
+
+    vlm_clue = [ExtractedClue(query="オフィス肉便器", kind="title", weight=0.918, source_engine="vlm", source_engines=["vlm"])]
+    vlm_hits = [UpstreamHit(engine="vlm", title="オフィス肉便器", similarity=90.0)]
+    s_vlm, r_vlm = score_candidate(cand_vlm, vlm_clue, vlm_hits, ["オフィス肉便器"])
+
+    gl_clue = [ExtractedClue(query="徐福ちゃん", kind="title", weight=1.318, source_engine="google_lens", source_engines=["google_lens"])]
+    gl_hits = [UpstreamHit(engine="google_lens", title="徐福ちゃん", similarity=88.0)]
+    s_gl, _ = score_candidate(cand_gl, gl_clue, gl_hits, ["徐福ちゃん"])
+
+    assert s_vlm < s_gl
+    assert s_vlm <= 78.5  # No +6.0 visual bonus from VLM's own similarity=90.0
+
+    corr_clue = [
+        ExtractedClue(
+            query="徐福ちゃん",
+            kind="title",
+            weight=1.476,
+            source_engine="google_lens",
+            source_engines=["google_lens", "vlm"],
+        )
+    ]
+    corr_hits = [
+        UpstreamHit(engine="google_lens", title="徐福ちゃん", similarity=88.0),
+        UpstreamHit(engine="vlm", title="徐福ちゃん", similarity=90.0),
+    ]
+    s_corr, r_corr = score_candidate(cand_gl, corr_clue, corr_hits, ["徐福ちゃん"])
+    assert "多引擎交叉印证" in r_corr
+    assert s_corr > s_vlm
+    assert s_corr > s_gl
+    assert "多引擎交叉印证" not in r_vlm
+
+
 
 
 

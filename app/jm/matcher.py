@@ -255,9 +255,23 @@ def score_candidate(
         if is_distinct:
             independent_ocr.append(cand)
 
+    # e-hentai reports the author of whatever gallery it matched, and a catalogue
+    # sweep produces several distinct titles at once. Relying on the "跨站" marker
+    # alone was unstable: the same hits arrive tagged or untagged depending on whether
+    # the external metadata bridge answered, which flipped gonza between 92 and 100
+    # across runs. Count the cluster instead - it comes from the engine itself.
+    eh_title_count = len({
+        _norm_for_match(h.title) for h in hits if h.engine == "ehentai" and h.title
+    })
+    eh_catalogue_sweep = eh_title_count >= 3
+
     # Score author/circle agreement against author pool and tags
     author_match_score = 0.0
     for clue in author_clues:
+        if eh_catalogue_sweep:
+            clue_engs = {e for e in (clue.source_engines or ([clue.source_engine] if clue.source_engine else [])) if e}
+            if clue_engs == {"ehentai"}:
+                continue
         ac_norm = to_simplified(clue.query).casefold()
         if not ac_norm:
             continue
@@ -271,16 +285,6 @@ def score_candidate(
                 ar = fuzz.ratio(ac_norm, cand_a)
                 if ar >= 82:
                     author_match_score = max(author_match_score, 14.0)
-
-    # e-hentai reports the author of whatever gallery it matched, and a catalogue
-    # sweep produces several distinct titles at once. Relying on the "跨站" marker
-    # alone was unstable: the same hits arrive tagged or untagged depending on whether
-    # the external metadata bridge answered, which flipped gonza between 92 and 100
-    # across runs. Count the cluster instead - it comes from the engine itself.
-    eh_title_count = len({
-        _norm_for_match(h.title) for h in hits if h.engine == "ehentai" and h.title
-    })
-    eh_catalogue_sweep = eh_title_count >= 3
 
     if author_match_score == 0.0:
         for hit in hits:
@@ -307,35 +311,31 @@ def score_candidate(
     elif len(independent_ocr) == 2:
         score += 16.0
 
-    # Anti-inflation: deduplicate matched queries by normalized text, then collapse substrings within same (engine, dimension)
-    clue_lookup: dict[str, tuple[str, str]] = {}
+    # Anti-inflation: deduplicate matched queries by normalized text, then merge
+    # multiple queries/dimensions from the same engine into a single vote so one
+    # noisy engine cannot self-corroborate by emitting several related titles or
+    # its own title+author pair.
+    clue_engine_lookup: dict[str, tuple[str, float]] = {}
     for clue in clues:
         qn = _norm_for_match(clue.query)
         if not qn:
             continue
-        kg = "author" if clue.kind in ("author", "circle") else ("ocr" if clue.source_engine == "ocr" else "title")
         eng = clue.source_engine or "unknown"
-        if qn not in clue_lookup:
-            clue_lookup[qn] = (eng, kg)
+        prev = clue_engine_lookup.get(qn)
+        if prev is None or clue.weight > prev[1]:
+            clue_engine_lookup[qn] = (eng, clue.weight)
 
-    buckets: dict[tuple[str, str], list[str]] = {}
+    matched_engines: set[str] = set()
     seen_norm_q: set[str] = set()
     for raw_q in matched_queries:
         qn = _norm_for_match(raw_q)
         if not qn or _is_placeholder_author(qn) or qn in seen_norm_q:
             continue
         seen_norm_q.add(qn)
-        bucket_key = clue_lookup.get(qn, ("unknown", "title"))
-        buckets.setdefault(bucket_key, []).append(qn)
+        eng = clue_engine_lookup.get(qn, ("unknown", 0.0))[0]
+        matched_engines.add(eng)
 
-    unique_q_count = 0
-    for q_list in buckets.values():
-        kept_bucket: list[str] = []
-        for qn in sorted(q_list, key=lambda s: (len(s), s)):
-            if any(k in qn for k in kept_bucket):
-                continue
-            kept_bucket.append(qn)
-        unique_q_count += len(kept_bucket)
+    unique_q_count = len(matched_engines)
 
     if unique_q_count >= 3:
         score += 12.0
@@ -388,8 +388,8 @@ def score_candidate(
         consensus_title_bonus = 7.0 if best_title_engines >= 3 else 4.5
         score += consensus_title_bonus
 
-    max_visual_sim = max((h.similarity or 0.0 for h in hits if h.engine != "ocr"), default=0.0)
-    if best_title_source != "ocr" and best_title_sim >= 55.0:
+    max_visual_sim = max((h.similarity or 0.0 for h in hits if h.engine not in ("ocr", "vlm")), default=0.0)
+    if best_title_source != "ocr" and (best_title_source != "vlm" or best_title_engines >= 2) and best_title_sim >= 55.0:
         if max_visual_sim >= 85:
             score += 6.0
         elif max_visual_sim >= 70:
@@ -840,6 +840,7 @@ async def match_clues_to_jm(
         key=lambda c: (
             -c.score,
             c.is_fallback,
+            -c.best_clue_weight,
             -classify_edition_label(c.title, c.tags)[1],
             -len(c.matched_queries),
             c.album_id,

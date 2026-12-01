@@ -410,7 +410,7 @@ async def synthesize_clues_with_vlm(
                 author=primary_author,
                 similarity=93.0,
                 source_site="VLM 跨引擎原名归并",
-                extra={"fallback_jm_tags": fallback_tags},
+                extra={"fallback_jm_tags": fallback_tags, "vlm_synthesized": True},
             )
         )
 
@@ -425,6 +425,7 @@ async def synthesize_clues_with_vlm(
                 author=a,
                 similarity=90.0,
                 source_site="VLM 跨引擎画师归并",
+                extra={"vlm_synthesized": True},
             )
         )
 

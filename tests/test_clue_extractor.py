@@ -465,6 +465,72 @@ def test_normalize_unicode_folds_wave_dash_variants():
     assert normalize_unicode("A〜B") == "A~B"
 
 
+def test_google_lens_outranks_ehentai_bridge_cluster_in_auto_queries():
+    hits = [
+        UpstreamHit(
+            engine="google_lens",
+            title="あねぬま。~清楚なお義姉さんは僕を優しく蹂躙する",
+            similarity=88.0,
+        ),
+        UpstreamHit(engine="ehentai", title="[gonza] 続・友達の母親", author="gonza", similarity=92.0, source_site="跨站 GData 还原"),
+        UpstreamHit(engine="ehentai", title="[gonza] 新・友達の母親", author="gonza", similarity=92.0, source_site="跨站 GData 还原"),
+        UpstreamHit(engine="ehentai", title="[gonza] ゾクゾク 友達の母親", author="gonza", similarity=92.0, source_site="跨站 GData 还原"),
+        UpstreamHit(engine="ehentai", title="[gonza] 続・友達の母親 新婚生活編III", author="gonza", similarity=92.0, source_site="跨站 GData 还原"),
+    ]
+    auto_q10, all_c = extract_clues_from_hits(hits, max_auto_queries=10)
+    by_q = {c.query: c for c in all_c}
+
+    gl_title = "あねぬま。~清楚なお義姉さんは僕を優しく蹂躙する"
+    assert by_q[gl_title].weight > by_q["続・友達の母親"].weight
+    auto_titles10 = [c.query for c in auto_q10 if c.kind in ("title", "title_tw", "title_cn", "author_title")]
+    assert gl_title in auto_titles10
+    assert auto_titles10[0] == gl_title
+
+    auto_q4, _ = extract_clues_from_hits(hits, max_auto_queries=4)
+    eh_title_slots = [c for c in auto_q4 if c.source_engine == "ehentai" and c.kind in ("title", "title_tw", "title_cn", "author_title")]
+    assert len(eh_title_slots) <= 2
+
+
+def test_vlm_lower_initial_weight_and_synthesized_no_fake_consensus():
+    # 1. Uncorroborated visual VLM title ranks below real image engines yet still
+    # enters auto_queries when it is the only signal.
+    vlm_only_hits = [UpstreamHit(engine="vlm", title="オフィス肉便器", similarity=90.0)]
+    auto_only, all_only = extract_clues_from_hits(vlm_only_hits, max_auto_queries=6)
+    assert any(c.query == "オフィス肉便器" and c.weight >= 0.78 for c in auto_only)
+    vlm_solo_w = next(c.weight for c in all_only if c.query == "オフィス肉便器")
+
+    # 2. Synthesized VLM echoing an E-Hentai hit must NOT forge ["ehentai", "vlm"] consensus.
+    echo_hits = [
+        UpstreamHit(engine="google_lens", title="性知識イミダス", similarity=88.0),
+        UpstreamHit(engine="ehentai", title="[SINK] オフィス肉便器", author="SINK", similarity=92.0, source_site="跨站 GData 还原"),
+        UpstreamHit(
+            engine="vlm",
+            title="オフィス肉便器",
+            title_jp="オフィス肉便器",
+            author="SINK",
+            similarity=93.0,
+            source_site="VLM 跨引擎原名归并",
+            extra={"vlm_synthesized": True},
+        ),
+    ]
+    _, all_echo = extract_clues_from_hits(echo_hits, max_auto_queries=10)
+    by_echo = {c.query: c for c in all_echo}
+    assert vlm_solo_w < by_echo["性知識イミダス"].weight
+    assert vlm_solo_w < by_echo["オフィス肉便器"].weight
+    assert by_echo["オフィス肉便器"].source_engines == ["ehentai"]
+    assert by_echo["オフィス肉便器"].weight <= 1.24
+
+    # 3. Independent visual VLM agreeing with Google Lens DOES earn cross-engine consensus.
+    corroborated_hits = [
+        UpstreamHit(engine="google_lens", title="徐福ちゃん", similarity=88.0),
+        UpstreamHit(engine="vlm", title="徐福ちゃん", similarity=90.0),
+    ]
+    _, all_corr = extract_clues_from_hits(corroborated_hits, max_auto_queries=6)
+    corr_clue = next(c for c in all_corr if c.query == "徐福ちゃん")
+    assert corr_clue.source_engines == ["google_lens", "vlm"]
+    assert corr_clue.weight > by_echo["性知識イミダス"].weight
+
+
 
 
 

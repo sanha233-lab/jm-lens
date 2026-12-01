@@ -529,3 +529,57 @@
 - 修改 README.md：目录树与文档区块。
 - 题库图片 cases_v2/（5.3MB，25 张）仍为外置资产，未纳入仓库，交接文档已说明补齐方式。
 - 回滚点：69e488e。
+
+
+## 2026-12-01 - Task: 摘掉 IQDB 和 ASCII2D 两个死引擎
+
+### What was done
+- 从活跃引擎注册表与默认配置中移除 `iqdb` 与 `ascii2d`：`app/config.py` 的 `DEFAULT_ENGINES` 移除两项（保留 `AppConfig.ascii2d_bovw` 字段与 `_merge_default_engines` 白名单过滤，兼容历史 `config.json`）；`app/engines/orchestrator.py` 的 `ENGINE_HANDLERS`、`ENGINE_ORDER`、`WAVE1_ENGINES` 移除两项及其导入；`app/engines/models.py` 的 `EngineName` 同步移除两项。
+- `app/server.py` 的 `/api/test-connection` 连通性探测移除 ASCII2D 与 IQDB 的 HTTP 探针。
+- 前端 `web/index.html` 与 `web/js/app.js` 移除引擎选择胶囊、上游筛选芯片、默认激活开关与设置面板中的 `cfgAscii2dBovw` 复选框；`ENGINE_LABELS` 保留中文显示名以兼容旧历史记录展示。
+- 保留 `app/engines/iqdb.py`、`app/engines/ascii2d.py` 及 `app/jm/clue_extractor.py` 中遗留解析分支，避免破坏已有离线测试与夹具反序列化。
+
+### Testing
+- `.venv\Scripts\python.exe -m pytest -q` → `120 passed, 8 skipped, 1 warning in 14.36s`（在 `tests/test_api_storage.py` 新增 `test_iqdb_and_ascii2d_removed_from_active_engines_and_legacy_config_compat`）。
+- 端到端耗时与 25 例真实题库 `--compare`：未验证（缺少 `JM_VLM_*` 凭据且未运行实网全量评测）。
+
+### Notes
+- 改动文件：`app/config.py`、`app/engines/orchestrator.py`、`app/engines/models.py`、`app/server.py`、`web/index.html`、`web/js/app.js`、`tests/test_api_storage.py`。
+- 回滚点：`fd840c7`。
+
+
+## 2026-12-01 - Task: 修复 V21 同源线索叠加缺陷
+
+### What was done
+- 修复 `app/jm/matcher.py` 中同引擎多线索自叠加与 E-Hentai 目录扫库加分缺陷：
+  1. 在 `score_candidate` 中将 `eh_title_count >= 3`（`eh_catalogue_sweep`）的统计提前到 `author_clues` 遍历之前，并在目录扫库触发时跳过纯 `ehentai` 来源的 `author_clues`，防止同题材推荐群体的画师（如 `gonza`）白拿 `+22.0`「画师/社团完全吻合」加分。
+  2. 将 `unique_q_count` 从按 `(engine, dimension)` 桶累计非子串改为按 `source_engine` 去重合并（同一引擎最多贡献 1 票），防止单一引擎用多条相关推荐或「书名 + 画师」自举出「2 路线索交叉命中」（`+7.0` / `+12.0`）。
+  3. 在 `match_clues_to_jm` 截断候选前的排序键中补充 `-c.best_clue_weight`，与 `candidate_sort_key` 保持一致，避免同分低权重推荐在截断或排序时压过更高权重线索（如 Google Lens 的 `1.318` vs E-Hentai 的 `1.239`）。
+- 未采用对 E-Hentai `跨站` 命中做顺位衰减的方案：实测在 `clue_extractor.py` 对 `跨站` 条目做 rank decay 会导致上游到达顺序决定权重，破坏 `Q04`（`庄司二号`）与 `Q12`（`森野`）离线回归夹具（与历史 `progress.md` 记录一致），因此保持 `跨站` 权重逻辑不变。
+
+### Testing
+- `.venv\Scripts\python.exe -m pytest -q` → `122 passed, 8 skipped, 1 warning in 15.14s`（含 15 题上游与 JM 冻结夹具回归测试全部通过；新增 `tests/test_clue_extractor.py::test_google_lens_outranks_ehentai_bridge_cluster_in_auto_queries` 与 `tests/test_matcher.py::test_v21_same_engine_eh_stacking_does_not_bury_google_lens_truth`）。
+- 实网 V21 单例与 25 例全量 `--compare`：未验证（缺少 `JM_VLM_*` 凭据且未运行实网评测）。
+
+### Notes
+- 改动文件：`app/jm/matcher.py`、`tests/test_clue_extractor.py`、`tests/test_matcher.py`。
+- 回滚点：`fd840c7`。
+
+
+## 2026-12-01 - Task: 降低 VLM 线索初始话语权并消除跨引擎归并伪共识
+
+### What was done
+- `app/engines/vlm.py`：`synthesize_clues_with_vlm` 产出的标题与画师命中统一在 `extra` 中标记 `vlm_synthesized: True`，将其与视觉通道独立识别结果区分开。
+- `app/jm/clue_extractor.py`：
+  1. 在 `_engine_base_weight` 中将 VLM 基础权重从 `1.35 / 1.05` 下调为：视觉直出 `0.85 / 0.75`，`vlm_synthesized` 归并 `0.92 / 0.78`，低于 Google Lens（`1.22`）、E-Hentai（`1.35` / 跨站 `1.1475`）、SauceNAO、OCR 等真实图片检索与本地文字线索，同时仍高于 `0.78` 的 `high_signal` 门槛以便在无图搜线索时兜底进席。
+  2. 为 `_add_clue` 增加 `counts_for_consensus` 参数；`vlm_synthesized` 产出的命中不再写入 `norm_engines`，避免复述 E-Hentai 误命中（如 V25 的 `オフィス肉便器`）后被算成 `["ehentai", "vlm"]` 双引擎共识而抬升权重。
+  3. 独立视觉通道的 `vlm` 命中与其它真实引擎一致时，仍参与交叉共识并在合并阶段获得更强提权（2 引擎 `×1.22`，3+ 引擎 `×1.28`）。
+- `app/jm/matcher.py`：`score_candidate` 中计算 `max_visual_sim` 时排除 `vlm`，且仅当 `best_title_source != "vlm"` 或 `best_title_engines >= 2` 时才发放视觉相似度加分，防止单引擎未交叉印证的 VLM 凭自身硬编码 `similarity=90.0` 白拿 `+6.0` 加分。
+
+### Testing
+- `.venv\Scripts\python.exe -m pytest -q` → `124 passed, 8 skipped, 1 warning in 15.16s`（在 `tests/test_clue_extractor.py` 新增 `test_vlm_lower_initial_weight_and_synthesized_no_fake_consensus`，在 `tests/test_matcher.py` 新增 `test_uncorroborated_vlm_scores_below_visual_engine_and_no_self_visual_bonus`）。
+- 实网 V20 / V22 / V25 与 25 例全量 `--compare`：未验证（缺少 `JM_VLM_*` 凭据且未运行实网全量评测）。
+
+### Notes
+- 改动文件：`app/engines/vlm.py`、`app/jm/clue_extractor.py`、`app/jm/matcher.py`、`tests/test_clue_extractor.py`、`tests/test_matcher.py`。
+- 回滚点：`fd840c7`。

@@ -31,8 +31,6 @@ const state = {
     google_lens: true,
     saucenao: true,
     ehentai: true,
-    ascii2d: true,
-    iqdb: true,
   },
   searchMode: "deep",
   searching: false,
@@ -1173,7 +1171,6 @@ function populateSettingsForm(cfg) {
   $("cfgSaucenaoKey").value = cfg.saucenao_api_key || "";
   $("cfgEhentaiCookies").value = cfg.ehentai_cookies || "";
   $("cfgUseExhentai").checked = Boolean(cfg.use_exhentai);
-  $("cfgAscii2dBovw").checked = Boolean(cfg.ascii2d_bovw);
   $("cfgBrowserExe").value = cfg.browser_executable || "";
   $("cfgSearchMode").value = cfg.search_mode || "deep";
   $("cfgCopyFormat").value = cfg.copy_format || "digits";
@@ -1279,7 +1276,6 @@ async function saveSettings() {
       saucenao_api_key: $("cfgSaucenaoKey").value.trim(),
       ehentai_cookies: $("cfgEhentaiCookies").value.trim(),
       use_exhentai: $("cfgUseExhentai").checked,
-      ascii2d_bovw: $("cfgAscii2dBovw").checked,
       browser_executable: $("cfgBrowserExe").value.trim(),
       search_mode: $("cfgSearchMode").value,
       copy_format: $("cfgCopyFormat").value,

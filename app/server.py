@@ -328,8 +328,6 @@ def create_app(
             _probe_http("AnimeTrace", "https://www.animetrace.com"),
             _probe_http("SauceNAO", "https://saucenao.com"),
             _probe_http("E-Hentai", eh_url),
-            _probe_http("ASCII2D", "https://ascii2d.net"),
-            _probe_http("IQDB", "https://iqdb.org"),
             test_vlm_connection(cfg),
         )
         jm_res = probes[0]

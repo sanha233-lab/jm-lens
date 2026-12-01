@@ -9,12 +9,10 @@ from PIL import Image
 
 from app.config import AppConfig
 from app.engines.animetrace import search_animetrace
-from app.engines.ascii2d import search_ascii2d
 from app.engines.baidu import search_baidu
 from app.engines.bing import search_bing
 from app.engines.ehentai import search_ehentai
 from app.engines.google_lens import search_google_lens
-from app.engines.iqdb import search_iqdb
 from app.engines.models import EngineResult, UpstreamHit
 from app.engines.ocr import search_ocr
 from app.engines.saucenao import search_saucenao
@@ -34,8 +32,6 @@ ENGINE_HANDLERS = {
     "google_lens": search_google_lens,
     "saucenao": search_saucenao,
     "ehentai": search_ehentai,
-    "ascii2d": search_ascii2d,
-    "iqdb": search_iqdb,
 }
 
 ENGINE_ORDER = (
@@ -49,8 +45,6 @@ ENGINE_ORDER = (
     "google_lens",
     "saucenao",
     "ehentai",
-    "ascii2d",
-    "iqdb",
 )
 
 WAVE1_ENGINES = (
@@ -63,8 +57,6 @@ WAVE1_ENGINES = (
     "animetrace",
     "saucenao",
     "ehentai",
-    "ascii2d",
-    "iqdb",
 )
 
 WAVE2_ENGINES = ("google_lens",)

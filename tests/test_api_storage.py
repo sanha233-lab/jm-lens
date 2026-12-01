@@ -1,5 +1,6 @@
 """Integration tests for FastAPI endpoints, SSE stream, SQLite history, and favorites."""
 
+import asyncio
 import io
 import json
 from pathlib import Path
@@ -190,3 +191,52 @@ def test_favorites_manual_search_and_security_guards(tmp_path: Path):
     assert ssrf.status_code == 400
     trav = client.get("/api/thumb/..%2Fconfig.json")
     assert trav.status_code in (400, 404)
+
+
+def test_iqdb_and_ascii2d_removed_from_active_engines_and_legacy_config_compat(tmp_path: Path):
+    from app.config import DEFAULT_ENGINES
+    from app.engines.orchestrator import (
+        ENGINE_HANDLERS,
+        ENGINE_ORDER,
+        WAVE1_ENGINES,
+        run_upstream_engines,
+    )
+
+    for removed in ("iqdb", "ascii2d"):
+        assert removed not in DEFAULT_ENGINES
+        assert removed not in ENGINE_ORDER
+        assert removed not in WAVE1_ENGINES
+        assert removed not in ENGINE_HANDLERS
+
+    cfg_path = tmp_path / "config.json"
+    cfg_path.write_text(
+        json.dumps(
+            {
+                "engines": {"yandex": True, "iqdb": True, "ascii2d": True},
+                "ascii2d_bovw": True,
+            }
+        ),
+        encoding="utf-8",
+    )
+    cfg = ConfigManager(config_path=cfg_path).load()
+    assert "iqdb" not in cfg.engines
+    assert "ascii2d" not in cfg.engines
+    assert cfg.engines["yandex"] is True
+
+    res_default = asyncio.run(
+        run_upstream_engines(b"img", AppConfig(), enabled_engines={"iqdb": True, "ascii2d": True})
+    )
+    assert [r.engine for r in res_default] == list(ENGINE_ORDER)
+    assert all(r.status == "skipped" for r in res_default)
+    assert "iqdb" not in {r.engine for r in res_default}
+    assert "ascii2d" not in {r.engine for r in res_default}
+
+    res_subset = asyncio.run(
+        run_upstream_engines(
+            b"img",
+            AppConfig(),
+            enabled_engines={"iqdb": True, "ascii2d": True},
+            engine_subset=("iqdb", "ascii2d"),
+        )
+    )
+    assert res_subset == []

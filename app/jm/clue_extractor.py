@@ -799,7 +799,9 @@ def _engine_base_weight(hit: UpstreamHit) -> float:
     if hit.engine == "google_lens":
         return 1.22
     if hit.engine == "vlm":
-        return 1.35 if sim >= 88 else 1.05
+        if (hit.extra or {}).get("vlm_synthesized"):
+            return 0.92 if sim >= 88 else 0.78
+        return 0.85 if sim >= 88 else 0.75
     if hit.engine == "ehentai":
         return 1.35
     if hit.engine == "bing":
@@ -886,7 +888,14 @@ def extract_clues_from_hits(hits: Iterable[UpstreamHit], max_auto_queries: int =
         yandex_parsed_hits.append((y_rank, domain, decay, dedup_hit_segs))
         y_rank += 1
 
-    def _add_clue(query: str, kind: str, weight: float, source_engine: str, label: str) -> None:
+    def _add_clue(
+        query: str,
+        kind: str,
+        weight: float,
+        source_engine: str,
+        label: str,
+        counts_for_consensus: bool = True,
+    ) -> None:
         q = normalize_unicode(query)
         # Leading 【marker】 blocks and opening quotes are page furniture from news
         # feeds and social posts ("【漫画】Title", "【新連載開始!】 「Title"). Keeping
@@ -910,7 +919,7 @@ def extract_clues_from_hits(hits: Iterable[UpstreamHit], max_auto_queries: int =
             return
         if _NAV_FRAGMENT_RE.match(q):
             return
-        if weight >= 0.72 and kind not in ("title_tw", "title_cn") and source_engine:
+        if counts_for_consensus and weight >= 0.72 and kind not in ("title_tw", "title_cn") and source_engine:
             nk = to_simplified(q).casefold()
             if nk:
                 norm_engines[nk].add(source_engine)
@@ -1009,6 +1018,7 @@ def extract_clues_from_hits(hits: Iterable[UpstreamHit], max_auto_queries: int =
         base_w = _engine_base_weight(hit)
         if base_w <= 0.0:
             continue
+        is_vlm_synth = hit.engine == "vlm" and bool((hit.extra or {}).get("vlm_synthesized"))
 
         if hit.engine == "ehentai":
             if (hit.source_site or "").startswith("跨站"):
@@ -1167,19 +1177,19 @@ def extract_clues_from_hits(hits: Iterable[UpstreamHit], max_auto_queries: int =
             title_w = base_w * (1.0 if idx == 0 else 0.92)
             if CJK_RE.search(t) or JAPANESE_KANA_RE.search(t):
                 title_w *= 1.08
-            _add_clue(t, "title", title_w, hit.engine, "核心书名")
+            _add_clue(t, "title", title_w, hit.engine, "核心书名", counts_for_consensus=not is_vlm_synth)
 
             if CJK_RE.search(t):
                 tw = to_traditional(t)
                 cn = to_simplified(t)
                 if tw != t:
-                    _add_clue(tw, "title_tw", title_w * 0.98, hit.engine, "繁体变体")
+                    _add_clue(tw, "title_tw", title_w * 0.98, hit.engine, "繁体变体", counts_for_consensus=not is_vlm_synth)
                 if cn != t and cn != tw:
-                    _add_clue(cn, "title_cn", title_w * 0.94, hit.engine, "简体变体")
+                    _add_clue(cn, "title_cn", title_w * 0.94, hit.engine, "简体变体", counts_for_consensus=not is_vlm_synth)
 
             sub_split = re.split(r"\s*[-:~—～]\s*", t)
             if len(sub_split) > 1 and len(sub_split[0].strip()) >= 4:
-                _add_clue(sub_split[0].strip(), "title", title_w * 0.92, hit.engine, "主标题片段")
+                _add_clue(sub_split[0].strip(), "title", title_w * 0.92, hit.engine, "主标题片段", counts_for_consensus=not is_vlm_synth)
 
         # Extract DLsite RJ work codes from URLs or title text
         rj_seen: set[str] = set()
@@ -1188,18 +1198,18 @@ def extract_clues_from_hits(hits: Iterable[UpstreamHit], max_auto_queries: int =
                 rj_up = rj.upper()
                 if rj_up not in rj_seen:
                     rj_seen.add(rj_up)
-                    _add_clue(rj_up, "title", base_w * 0.92, hit.engine, "DLsite 作品号")
+                    _add_clue(rj_up, "title", base_w * 0.92, hit.engine, "DLsite 作品号", counts_for_consensus=not is_vlm_synth)
 
         has_cjk_author = any(CJK_RE.search(a) or JAPANESE_KANA_RE.search(a) for a in parsed_authors)
         for p_author in parsed_authors:
             is_cjk_a = bool(CJK_RE.search(p_author) or JAPANESE_KANA_RE.search(p_author))
             author_w = base_w_for_author * (0.94 if is_cjk_a else (0.76 if has_cjk_author else 0.82))
-            _add_clue(p_author, "author", author_w, hit.engine, "画师")
+            _add_clue(p_author, "author", author_w, hit.engine, "画师", counts_for_consensus=not is_vlm_synth)
 
         if parsed_authors and clean_titles:
             short_t = clean_titles[0]
             if len(short_t) <= 24 and short_t.casefold() != parsed_authors[0].casefold():
-                _add_clue(f"{parsed_authors[0]} {short_t}", "author_title", base_w * 0.86, hit.engine, "画师+书名")
+                _add_clue(f"{parsed_authors[0]} {short_t}", "author_title", base_w * 0.86, hit.engine, "画师+书名", counts_for_consensus=not is_vlm_synth)
 
         author_cf_set = {a.casefold() for a in parsed_authors}
         has_exact_circle = any(
@@ -1211,7 +1221,7 @@ def extract_clues_from_hits(hits: Iterable[UpstreamHit], max_auto_queries: int =
                 continue
             is_exact_c = bool(CJK_RE.search(p_circle) or JAPANESE_KANA_RE.search(p_circle) or any(ch in p_circle for ch in ":・-_"))
             circle_w = base_w * (0.84 if is_exact_c else (0.65 if has_exact_circle else 0.72))
-            _add_clue(p_circle, "circle", circle_w, hit.engine, "社团")
+            _add_clue(p_circle, "circle", circle_w, hit.engine, "社团", counts_for_consensus=not is_vlm_synth)
 
         # Consume material / series_cn / characters for character-driven & doujin parody recall
         mat_raw = normalize_unicode(hit.material or "").strip()
@@ -1229,9 +1239,9 @@ def extract_clues_from_hits(hits: Iterable[UpstreamHit], max_auto_queries: int =
         )
 
         if mat_clean:
-            _add_clue(mat_clean, "title", base_w * 0.72, hit.engine, "原作")
+            _add_clue(mat_clean, "title", base_w * 0.72, hit.engine, "原作", counts_for_consensus=not is_vlm_synth)
         if series_cn_clean:
-            _add_clue(series_cn_clean, "title", base_w * 0.74, hit.engine, "中文原作")
+            _add_clue(series_cn_clean, "title", base_w * 0.74, hit.engine, "中文原作", counts_for_consensus=not is_vlm_synth)
 
         char_names: list[str] = []
         for part in re.split(r"[,，、/／]+", hit.characters or ""):
@@ -1247,11 +1257,11 @@ def extract_clues_from_hits(hits: Iterable[UpstreamHit], max_auto_queries: int =
 
         for ch in char_names[:2]:
             if mat_clean:
-                _add_clue(f"{mat_clean} {ch}", "title", base_w * 0.90, hit.engine, "原作+角色")
+                _add_clue(f"{mat_clean} {ch}", "title", base_w * 0.90, hit.engine, "原作+角色", counts_for_consensus=not is_vlm_synth)
             if series_cn_clean:
-                _add_clue(f"{series_cn_clean} {ch}", "title", base_w * 0.92, hit.engine, "中文原作+角色")
+                _add_clue(f"{series_cn_clean} {ch}", "title", base_w * 0.92, hit.engine, "中文原作+角色", counts_for_consensus=not is_vlm_synth)
             if not clean_titles or hit.engine in ("wd14", "animetrace", "saucenao", "vlm"):
-                _add_clue(ch, "title", base_w * 0.78, hit.engine, "角色名")
+                _add_clue(ch, "title", base_w * 0.78, hit.engine, "角色名", counts_for_consensus=not is_vlm_synth)
 
     # Apply cross-engine consensus boost & backfill source_engines
     for clue in clue_map.values():
@@ -1259,9 +1269,11 @@ def extract_clues_from_hits(hits: Iterable[UpstreamHit], max_auto_queries: int =
         engines = sorted(norm_engines.get(nk) or ([clue.source_engine] if clue.source_engine else []))
         clue.source_engines = engines
         if len(engines) >= 3:
-            clue.weight = round(clue.weight * 1.22, 3)
+            mult = 1.28 if clue.source_engine == "vlm" else 1.22
+            clue.weight = round(clue.weight * mult, 3)
         elif len(engines) == 2:
-            clue.weight = round(clue.weight * 1.12, 3)
+            mult = 1.22 if clue.source_engine == "vlm" else 1.12
+            clue.weight = round(clue.weight * mult, 3)
 
     sorted_clues = sorted(clue_map.values(), key=lambda c: (-c.weight, len(c.query)))
 

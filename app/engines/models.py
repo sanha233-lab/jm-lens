@@ -46,8 +46,6 @@ EngineName = Literal[
     "baidu",
     "saucenao",
     "ehentai",
-    "ascii2d",
-    "iqdb",
     "vlm",
     "wd14",
     "animetrace",
