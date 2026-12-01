@@ -312,21 +312,40 @@ def _is_latin_title(text: str) -> bool:
 _LATIN_SEG_SPLIT_RE = re.compile(r"\s*(?:~|〜|～|\||/|\u2013|\u2014|-{2,})\s*")
 
 
+def _extract_transliteration_line(txt: str) -> str:
+    lines = (txt or "").strip().splitlines()
+    val = lines[0].strip() if lines else ""
+    # Middle dots break JM's search: クロス・マイ・ハート returns nothing while
+    # クロスマイハート hits rank 1.
+    val = re.sub(r"[\u30fb\u00b7\u2022\u2219]", "", val)
+    low = val.lower()
+    if (
+        not val
+        or len(val) < 2
+        or low.startswith(("sorry", "i can", "i cannot", "i'm sorry", "as an ai"))
+        or val.startswith(("抱歉", "对不起", "我无法", "无法"))
+        or val.isascii()
+    ):
+        return ""
+    return val
+
+
 async def _translate_title_segment(segment: str, cfg: AppConfig) -> str:
     """Single-segment romaji/English -> Japanese restoration. Returns "" on any failure."""
     prompt = "把下面的罗马音/英文书名还原成对应的日文原名（优先汉字词而非片假名音译），只输出一行日文，不要解释：" + segment
     try:
         txt = await asyncio.wait_for(_call_vlm_text(prompt, None, cfg), timeout=15.0)
     except Exception:
-        return ""
-    lines = (txt or "").strip().splitlines()
-    val = lines[0].strip() if lines else ""
-    # Middle dots break JM's search: クロス・マイ・ハート returns nothing while
-    # クロスマイハート hits rank 1.
-    val = re.sub(r"[\u30fb\u00b7\u2022\u2219]", "", val)
-    if val and len(val) >= 2 and not val.lower().startswith(("sorry", "i can")):
-        return val
-    return ""
+        txt = ""
+    val = _extract_transliteration_line(txt)
+    if not val and cfg.vlm_fallback_model.strip() and cfg.vlm_fallback_model != cfg.vlm_model:
+        try:
+            fb_cfg = cfg.model_copy(update={"vlm_model": cfg.vlm_fallback_model})
+            fb_txt = await asyncio.wait_for(_call_vlm_text(prompt, None, fb_cfg), timeout=20.0)
+            val = _extract_transliteration_line(fb_txt)
+        except Exception:
+            val = ""
+    return val
 
 
 async def transliterate_latin_titles(texts: list[str], cfg: AppConfig) -> list[str]:
@@ -344,10 +363,8 @@ async def transliterate_latin_titles(texts: list[str], cfg: AppConfig) -> list[s
         return []
 
     out: list[str] = []
-    for raw in texts[:2]:
-        text = (raw or "").strip()
-        if not _is_latin_title(text):
-            continue
+    qualified = [t for t in ((raw or "").strip() for raw in texts) if _is_latin_title(t)][:2]
+    for text in qualified:
         segments = [s.strip() for s in _LATIN_SEG_SPLIT_RE.split(text) if s.strip()]
         if len(segments) <= 1:
             segments = [s for s in text.split() if s][:3]
@@ -386,10 +403,20 @@ async def synthesize_clues_with_vlm(
         return [], []
 
     prompt = SYNTHESIZE_PROMPT_TMPL.format(hits_text="\n".join(lines))
+    parsed: dict[str, Any] = {}
     try:
         raw_text = await _call_vlm_text(prompt, image_bytes, cfg)
         parsed = _parse_vlm_json(raw_text)
     except Exception:
+        parsed = {}
+    if not parsed and cfg.vlm_fallback_model.strip() and cfg.vlm_fallback_model != cfg.vlm_model:
+        try:
+            fb_cfg = cfg.model_copy(update={"vlm_model": cfg.vlm_fallback_model})
+            fb_text = await _call_vlm_text(prompt, image_bytes, fb_cfg)
+            parsed = _parse_vlm_json(fb_text)
+        except Exception:
+            parsed = {}
+    if not parsed:
         return [], []
 
     authors = _clean_str_list(parsed.get("authors_or_circles"))

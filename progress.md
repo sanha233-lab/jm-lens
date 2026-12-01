@@ -583,3 +583,21 @@
 ### Notes
 - 改动文件：`app/engines/vlm.py`、`app/jm/clue_extractor.py`、`app/jm/matcher.py`、`tests/test_clue_extractor.py`、`tests/test_matcher.py`。
 - 回滚点：`fd840c7`。
+
+
+## 2026-12-01 - Task: 修复英文书名转写截断与 VLM 回退重试
+
+### What was done
+- `app/server.py`：在生成 `_latin_titles` 时限定仅取 `kind in ("title", "title_tw", "title_cn", "author_title")` 的 ASCII 线索，避免英文/罗马音画师名（如 V18 中的 `Shayo`、`Syunichi, Takeda Hiromitsu`）占满切片额度。
+- `app/engines/vlm.py`：
+  1. `transliterate_latin_titles` 改为先用 `_is_latin_title` 过滤出合格标题，再取前 2 条（`[:2]`），防止短串占坑挤掉长标题。
+  2. 抽取 `_extract_transliteration_line` 统一去除中点与过滤常见中英文拒答/纯 ASCII 响应，并让 `_translate_title_segment` 在主模型超时或拒答时使用 `vlm_fallback_model` 重试一次。
+  3. 为 `synthesize_clues_with_vlm` 补齐 `vlm_fallback_model` 拒答/异常回退重试，与视觉直出通道保持一致。
+
+### Testing
+- `.venv\Scripts\python.exe -m pytest -q` → `126 passed, 8 skipped, 1 warning in 16.54s`（在 `tests/test_vlm_and_bridge.py` 新增 `test_transliterate_latin_titles_skips_short_items_and_uses_fallback_on_refusal` 与 `test_synthesize_clues_with_vlm_retries_fallback_and_marks_synthesized`）。
+- 实网 V18 单例与 25 例全量 `--compare`：未验证（缺少 `JM_VLM_*` 凭据且未运行实网全量评测）。
+
+### Notes
+- 改动文件：`app/server.py`、`app/engines/vlm.py`、`tests/test_vlm_and_bridge.py`。
+- 回滚点：`592b6ba`。

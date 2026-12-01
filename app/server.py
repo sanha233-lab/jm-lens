@@ -707,7 +707,9 @@ def create_app(
                             # channel is refused by content moderation). Only long Latin
                             # titles trigger this, and the helper caps total time at 20s.
                             _latin_titles = [
-                                c.query for c in auto_q2 if c.query and c.query.isascii()
+                                c.query
+                                for c in auto_q2
+                                if c.query and c.kind in ("title", "title_tw", "title_cn", "author_title") and c.query.isascii()
                             ]
                             if _latin_titles:
                                 for _t in await transliterate_latin_titles(_latin_titles, cfg):

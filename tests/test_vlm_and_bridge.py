@@ -70,3 +70,70 @@ def test_parse_dlsite_product_item_extracts_title_circle_and_illustrator():
     assert hit.circle == "夜桜堂"
     assert "RJ01122334" in hit.url
     assert hit.extra["dlsite_code"] == "RJ01122334"
+
+
+def test_transliterate_latin_titles_skips_short_items_and_uses_fallback_on_refusal(monkeypatch):
+    import app.engines.vlm as vlm_mod
+    from app.engines.vlm import transliterate_latin_titles
+
+    calls: list[tuple[str, str]] = []
+
+    async def fake_call_vlm_text(prompt: str, image_bytes: bytes | None, cfg: AppConfig) -> str:
+        calls.append((cfg.vlm_model, prompt))
+        if cfg.vlm_model == "fast-strict":
+            return "Sorry, I cannot translate that."
+        if "Cross My Heart" in prompt:
+            return "クロス・マイ・ハート"
+        if "Tsundere Fuuki Iin" in prompt:
+            return "ツンデレ風紀委員"
+        return ""
+
+    monkeypatch.setattr(vlm_mod, "_call_vlm_text", fake_call_vlm_text)
+
+    cfg = AppConfig(
+        vlm_api_key="test-key",
+        vlm_model="fast-strict",
+        vlm_fallback_model="slow-permissive",
+    )
+    out = asyncio.run(
+        transliterate_latin_titles(
+            ["Shayo", "Short", "Cross My Heart ~ Tsundere Fuuki Iin"],
+            cfg,
+        )
+    )
+    assert out == ["クロスマイハート ツンデレ風紀委員"]
+    assert all("Shayo" not in p for _, p in calls)
+    assert any(m == "slow-permissive" for m, _ in calls)
+
+
+def test_synthesize_clues_with_vlm_retries_fallback_and_marks_synthesized(monkeypatch):
+    import app.engines.vlm as vlm_mod
+    from app.engines.models import UpstreamHit
+    from app.engines.vlm import synthesize_clues_with_vlm
+
+    models_called: list[str] = []
+
+    async def fake_call_vlm_text(prompt: str, image_bytes: bytes | None, cfg: AppConfig) -> str:
+        models_called.append(cfg.vlm_model)
+        if cfg.vlm_model == "fast-strict":
+            return "I cannot assist with adult content."
+        return '{"japanese_titles": ["テスト作品"], "authors_or_circles": ["テスト作者"], "fallback_jm_tags": []}'
+
+    monkeypatch.setattr(vlm_mod, "_call_vlm_text", fake_call_vlm_text)
+
+    cfg = AppConfig(
+        vlm_api_key="test-key",
+        vlm_model="fast-strict",
+        vlm_fallback_model="slow-permissive",
+    )
+    hits, tags = asyncio.run(
+        synthesize_clues_with_vlm(
+            b"fake-img",
+            [UpstreamHit(engine="google_lens", title="Test Work", similarity=88.0)],
+            cfg,
+        )
+    )
+    assert models_called == ["fast-strict", "slow-permissive"]
+    assert tags == []
+    assert [h.title for h in hits] == ["テスト作品", "テスト作者"]
+    assert all(h.extra.get("vlm_synthesized") is True for h in hits)
