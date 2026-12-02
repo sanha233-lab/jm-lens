@@ -825,3 +825,21 @@
 ### Notes
 - 改动与新增文件：`app/engines/common.py`、`app/engines/ehentai.py`、`app/config.py`、`app/server.py`、`web/index.html`、`web/js/app.js`、`tests/test_api_storage.py`、`chrome-extension/manifest.json`、`chrome-extension/popup.html`、`chrome-extension/popup.js`、`chrome-extension/README.md`。
 - 回滚点：`70d16a0`。
+
+
+## 2026-12-02 - Task: 四例疑难题实网验证（1.txt System Prompt + deepseek-v4-pro 回退 + E站表站登录 Cookie）
+
+### What was done
+- 在提交 `9fd79e5` 上使用仓库外基准脚本执行 `tag=probe_vlm_eh`（`cases=V07,V18,V20,V24`，`deep` 模式，`proxy=http://127.0.0.1:7897`），通过环境变量传入用户本机 System Prompt 文件、`JM_VLM_FALLBACK_MODEL=deepseek-v4-pro` 及 E-Hentai 表站登录态 Cookie（`JM_USE_EXHENTAI=0`）。
+
+### Testing
+- 4 题对比汇总（`probe_vlm_eh_report.json`）：
+  - **V20 (`V20_page_full`)**：**首次突破**（历史所有运行均 `FAIL_JM_RECALL`，`full_opt` 亦为 `None`）。本轮第 1 名直接命中同作品原版 **`1478958`**（`生意氣メイドにばかにされながらえっちする話2 (オリジナル)`，同作者 `むおと`，`score=100.0`，**第 17 页内页视觉实锤 `verified=True`**，与真值 `1479169` 的目标页 `17` 一致）；真值汉化版 `1479169` 挂载在第 11 名 `1238695`（前作 `...話。`）的 `alt_ids` 中。基准脚本因原版标题少了中间副句「かくしてたえっちな本が見つかって」，字符串 `work_key` 未将 `1478958` 计入 `work_top1`（记为 `exact_r=11 / work_r=11`）。
+  - **V18 (`V18_page_full`)**：`FAIL_JM_RECALL`（`183.64s`）。启用 `1.txt` 后 `deepseek-v4.1-flash` 不再拒答且未超时（`vlm=ok(8,6131ms)`，上轮 `probe_tier1` 为 `30s` 超时），但本次未将 `Cross My Heart ~ Tsundere Fuuki Iin to Kinpatsu` 转写成日文片假名标题。
+  - **V07 (`V07_cover_full`)**：`FAIL_JM_RECALL`（`185.73s`）。`vlm=empty(0,11063ms)`（主/回退视觉模型均未吐出 JSON），表站 E-Hentai（`ok(2,4764ms)`）稳定返回 2 条非目标画廊（`COMIC LO` 商业刊物未收录在表站）。
+  - **V24 (`V24_page_crop`)**：`FAIL_JM_RECALL`（`193.02s`）。`vlm=ok(4,14355ms)`，E-Hentai 表站稳定返回 3 条（`ok(3,2853ms)`），Yandex `Фукуяма Наото Succubatic` 仍转写为同音常见汉字 **`福山直人『サキュバティック』`**，无法命中真值作者罕见当て字 `復八磨直兎`。
+  - 全量 `pytest` 未改动代码，仍为提交 `9fd79e5` 时的 `158 passed, 8 skipped`。
+
+### Notes
+- 改动文件：`progress.md`（仅追加实测日志；仓库外报告保存在 `jm-lens-benchmark-15/probe_vlm_eh_report.json`，无任何凭据写入仓库）。
+- 回滚点：`9fd79e5`。
