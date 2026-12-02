@@ -664,6 +664,19 @@ def test_new_bing_serp_and_scanlation_credit_noise_blocked():
     assert "しまい×きょーだい" in auto_queries
 
 
+def test_newly_observed_serp_junk_filtered():
+    from app.engines.bing import _is_bing_noise
+    from app.jm.clue_extractor import _is_broken_fragment
+
+    for s in (
+        "日本語学習におすすめのサイト10選!初心者・中級者向け会話や",
+        "Japanese Vocabulary (Kotoba) from Beginner to Advanced",
+        "大鸟可不敢乱转",
+    ):
+        assert _is_broken_fragment(s), s
+        assert _is_bing_noise(s, "https://example.org/p"), s
+
+
 
 
 

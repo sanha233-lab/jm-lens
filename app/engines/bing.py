@@ -56,6 +56,10 @@ BING_GENERIC_TITLES = (
     "face sitting art style",
     "认真你就输啦",
     "老司机漫画",
+    "日本語学習におすすめ",
+    "japanese vocabulary (kotoba)",
+    "大鸟可不敢乱转",
+    "大鳥可不敢亂轉",
 )
 
 

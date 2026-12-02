@@ -277,3 +277,60 @@ def test_call_vlm_text_uses_custom_or_default_system_prompt(monkeypatch):
     cfg_custom = AppConfig(vlm_provider="openai", vlm_api_key="test-key", vlm_model="m1", vlm_system_prompt="Custom Policy")
     asyncio.run(search_vlm_visual(b"fake-img", cfg_custom))
     assert sent_payloads[-1]["messages"][0] == {"role": "system", "content": "Custom Policy"}
+
+
+def test_transliterate_single_title_keeps_completed_segment_on_partial_timeout(monkeypatch):
+    import app.engines.vlm as vlm_mod
+    from app.engines.vlm import _TRANSLITERATE_SYSTEM_PROMPT, _transliterate_single_title
+
+    seen_prompts: list[str] = []
+
+    async def fake_translate_seg(segment: str, cfg: AppConfig) -> str:
+        if "Cross My Heart" in segment:
+            await asyncio.sleep(2.0)
+            return "クロスマイハート"
+        tr_cfg = cfg.model_copy(update={"vlm_system_prompt": _TRANSLITERATE_SYSTEM_PROMPT})
+        seen_prompts.append(tr_cfg.vlm_system_prompt)
+        return "ツンデレ風紀委員と金髪"
+
+    monkeypatch.setattr(vlm_mod, "_translate_title_segment", fake_translate_seg)
+    cfg = AppConfig(vlm_api_key="test-key", vlm_model="m1", vlm_system_prompt="Visual JSON Policy")
+    res = asyncio.run(
+        _transliterate_single_title("Cross My Heart ~ Tsundere Fuuki Iin to Kinpatsu", cfg, seg_timeout=0.05)
+    )
+    assert res == "ツンデレ風紀委員と金髪"
+    assert seen_prompts == [_TRANSLITERATE_SYSTEM_PROMPT]
+
+
+def test_translate_title_segment_uses_light_transliterate_system_prompt(monkeypatch):
+    import app.engines.vlm as vlm_mod
+    from app.engines.vlm import _TRANSLITERATE_SYSTEM_PROMPT, _translate_title_segment
+
+    sent_sys: list[str] = []
+
+    class _FakeResp:
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict:
+            return {"choices": [{"message": {"content": "ツンデレ風紀委員と金髪"}}]}
+
+    class _FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url: str, **kwargs):
+            sent_sys.append(kwargs["json"]["messages"][0]["content"])
+            return _FakeResp()
+
+    monkeypatch.setattr(vlm_mod.httpx, "AsyncClient", _FakeClient)
+    cfg = AppConfig(vlm_api_key="test-key", vlm_model="m1", vlm_system_prompt="Heavy Visual JSON Policy")
+    out = asyncio.run(_translate_title_segment("Tsundere Fuuki Iin to Kinpatsu", cfg))
+    assert out == "ツンデレ風紀委員と金髪"
+    assert sent_sys == [_TRANSLITERATE_SYSTEM_PROMPT]

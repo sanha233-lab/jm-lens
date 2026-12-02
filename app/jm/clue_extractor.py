@@ -68,6 +68,7 @@ SERP_FURNITURE_RE = re.compile(
     r"nhk\s*world|nhkワールド|easy\s+japanese|やさしい日本語|"
     r"ビジュアル検索\s*[（(]画像検索[）)]|画像検索[）)]とは|"
     r"無料[・·]?試し読み漫画|认真你就输啦|認真你就輸啦|老司机漫画|老司機漫畫|"
+    r"日本語学習におすすめ|japanese\s+vocabulary\s*\(kotoba\)|大鸟可不敢乱转|大鳥可不敢亂轉|"
     r"(?:japanese\s+)?manga\s+(?:erotic\s+scenes?|scene\s+with\s+\w+\s+dialogue|character\s+injury\s+scene|"
     r"comic\s+panels?|face\s+sitting\s+art\s+style|character\s+with\s+))",
     re.I,

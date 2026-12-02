@@ -938,6 +938,33 @@ def _episodes_compatible(t1: str, t2: str) -> bool:
     return True
 
 
+def _trailing_part_num(wkey: str) -> str | None:
+    m = re.search(r"(\d{1,3})$", wkey)
+    return str(int(m.group(1))) if m else None
+
+
+def _is_abbreviated_same_work(w1: str, w2: str) -> bool:
+    """True when one work key is the other with a middle clause omitted (same part number)."""
+    if not w1 or not w2 or w1 == w2:
+        return False
+    short, long = (w1, w2) if len(w1) <= len(w2) else (w2, w1)
+    if len(short) < 12 or len(long) <= len(short):
+        return False
+    if _trailing_part_num(short) != _trailing_part_num(long):
+        return False
+    prefix = 0
+    for a, b in zip(short, long):
+        if a != b:
+            break
+        prefix += 1
+    suffix = 0
+    for a, b in zip(reversed(short), reversed(long)):
+        if a != b:
+            break
+        suffix += 1
+    return prefix >= 5 and suffix >= 6 and (prefix + suffix) >= len(short)
+
+
 def group_candidate_versions(candidates: list[JmCandidate]) -> list[JmCandidate]:
     """Collapse sibling editions of the same comic under a primary card while prioritizing verified/Chinese editions."""
     if not candidates:
@@ -994,7 +1021,11 @@ def group_candidate_versions(candidates: list[JmCandidate]) -> list[JmCandidate]
                     continue
                 if not all(_episodes_compatible(cand.title, m.title) for m in groups[idx]):
                     continue
-                if wkey == existing_key or (min(len(wkey), len(existing_key)) >= 5 and fuzz.ratio(wkey, existing_key) >= 90.0):
+                if (
+                    wkey == existing_key
+                    or (min(len(wkey), len(existing_key)) >= 5 and fuzz.ratio(wkey, existing_key) >= 90.0)
+                    or _is_abbreviated_same_work(wkey, existing_key)
+                ):
                     groups[idx].append(cand)
                     placed = True
                     break

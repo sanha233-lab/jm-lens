@@ -901,13 +901,17 @@ def create_app(
                                             )
                                         )
                                     if _has_cyrillic_source:
-                                        _toks = _t.split()
+                                        _toks = [
+                                            tok
+                                            for tok in re.split(r"[\s『「【(\-–—:：]+", _t)
+                                            if tok.strip()
+                                        ]
                                         _cand_tok = (
                                             _toks[0]
                                             if len(_toks) >= 2
                                             else (_t if len(_t) <= 8 else "")
                                         )
-                                        tok0 = _cand_tok.strip(" -–—.,!?~·•[]()【】「」")
+                                        tok0 = _cand_tok.strip(" -–—.,!?~·•[]()【】「」『』")
                                         if (
                                             2 <= len(tok0) <= 10
                                             and re.search(r"[\u3040-\u30ff\u4e00-\u9fff]", tok0)

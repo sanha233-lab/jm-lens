@@ -751,6 +751,36 @@ def test_expand_niche_author_candidates_skips_scanned_and_reuses_cache():
     assert by_id["300"].match_reasons == ["画师顺藤摸瓜候选"]
 
 
+def test_group_candidate_versions_merges_abbreviated_same_work_and_keeps_part1_separate():
+    from app.engines.models import PageMatchInfo
+
+    raw_p2 = JmCandidate(
+        album_id="1478958",
+        title="生意氣メイドにばかにされながらえっちする話2 (オリジナル)",
+        author="むおと",
+        score=100.0,
+        page_match=PageMatchInfo(verified=True, method="visual", page_index=17),
+    )
+    cn_p2 = JmCandidate(
+        album_id="1479169",
+        title="[むおとラボ (むおと)] 生意氣メイドにかくしてたえっちな本が見つかってばかにされながらえっちする話。2 [中國翻譯]",
+        author="むおと",
+        score=73.9,
+    )
+    cn_p1 = JmCandidate(
+        album_id="1238695",
+        title="[むおとラボ (むおと)] 生意氣メイドにかくしてたえっちな本が見つかってばかにされながらえっちする話。 [中國翻譯]",
+        author="むおと",
+        score=73.9,
+    )
+    grouped = group_candidate_versions([raw_p2, cn_p1, cn_p2])
+    assert len(grouped) == 2
+    top = grouped[0]
+    assert top.album_id == "1478958"
+    assert [a.album_id for a in top.alt_versions] == ["1479169"]
+    assert grouped[1].album_id == "1238695"
+
+
 
 
 

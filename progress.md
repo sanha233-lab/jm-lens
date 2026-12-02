@@ -843,3 +843,22 @@
 ### Notes
 - 改动文件：`progress.md`（仅追加实测日志；仓库外报告保存在 `jm-lens-benchmark-15/probe_vlm_eh_report.json`，无任何凭据写入仓库）。
 - 回滚点：`9fd79e5`。
+
+
+## 2026-12-02 - Task: 修复 V18 分段转写部分超时丢弃、完善 V20 简写原版同作归并与 SERP 噪音清理
+
+### What was done
+- `app/engines/vlm.py`：
+  1. 定位并修复 `V18` 英文标题分片转写丢弃缺陷：此前 `_transliterate_single_title` 使用 `asyncio.gather` 并携带 13KB 视觉编目 System Prompt；当第一片 `Cross My Heart` 卡满 30s 时，`transliterate_latin_titles` 整体取消任务并丢弃了早已完成（~3.4–7.6s）的第二片 `ツンデレ風紀委員と金髪`。
+  2. 新增轻量 `_TRANSLITERATE_SYSTEM_PROMPT`，通过 `model_copy(update={"vlm_system_prompt": _TRANSLITERATE_SYSTEM_PROMPT})` 在主用（10s）与回退（16s）文本转写中跳过重型视觉/JSON 系统提示词；`_transliterate_single_title` 改用 `asyncio.wait(..., timeout=seg_timeout)`，超时仅取消挂起分片并保留已完成分片结果。
+- `app/server.py`：西里尔画师首段拆词兼容 `『「【(:：` 等书名号分隔符，修复 `福山直人『サキュバティック』` 未能拆出 `福山直人` 的问题。
+- `app/jm/matcher.py`：新增 `_trailing_part_num` 与 `_is_abbreviated_same_work`，在同作者且篇号一致前提下，将省略中间定语的同作原版与完整汉化版（如 V20 的 `生意氣メイドにばかにされながらえっちする話2` 与 `生意氣メイドにかくしてたえっちな本が見つかってばかにされながらえっちする話。2`）合并为同一候选组，同时保留与前作无篇号版本的隔离。
+- `app/engines/bing.py` & `app/jm/clue_extractor.py`：补充过滤新见 SERP 垃圾词（`日本語学習におすすめ`、`Japanese Vocabulary (Kotoba)`、`大鸟可不敢乱转` / `大鳥可不敢亂轉`）。
+
+### Testing
+- `.venv\Scripts\python.exe -m pytest -q` → `162 passed, 8 skipped, 1 warning in 20.67s`（新增 4 项单测：分片部分超时保留已完成段、轻量转写 System Prompt 传递、V20 省略中段同作归并且不误并第 1 话、新 SERP 垃圾词拦截；15 题离线冻结夹具全部通过）。
+- 实网 `V18, V20` 复测（`probe_iter2`）：待下一步运行验证（当前未完成实网验证）。
+
+### Notes
+- 改动文件：`app/engines/vlm.py`、`app/server.py`、`app/jm/matcher.py`、`app/engines/bing.py`、`app/jm/clue_extractor.py`、`tests/test_vlm_and_bridge.py`、`tests/test_matcher.py`、`tests/test_clue_extractor.py`。
+- 回滚点：`f27ec3f`。

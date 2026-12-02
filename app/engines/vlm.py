@@ -21,6 +21,10 @@ DEFAULT_VLM_SYSTEM_PROMPT = (
     "author/artist names or signatures, source franchise/character names, and neutral visual catalog tags. "
     "Do not describe explicit acts; only return bibliographic metadata as valid JSON."
 )
+_TRANSLITERATE_SYSTEM_PROMPT = (
+    "You are a concise Japanese manga title translator. "
+    "Output only one line of Japanese text without explanations."
+)
 
 VISUAL_DETECTIVE_PROMPT = """请作为日文漫画/插画书目编目与 OCR 识别助手，观察这张漫画/插画截图，提取可用于检索书目数据库的客观元数据，严格仅输出一个 JSON 对象，不要附加任何解释或 Markdown：
 {
@@ -374,22 +378,23 @@ async def _translate_title_segment(segment: str, cfg: AppConfig) -> str:
         "（优先日文汉字原名而非片假名音译），只输出一行日文，不要解释："
         + segment
     )
+    tr_cfg = cfg.model_copy(update={"vlm_system_prompt": _TRANSLITERATE_SYSTEM_PROMPT})
     try:
-        txt = await asyncio.wait_for(_call_vlm_text(prompt, None, cfg), timeout=10.0)
+        txt = await asyncio.wait_for(_call_vlm_text(prompt, None, tr_cfg), timeout=10.0)
     except Exception:
         txt = ""
     val = _extract_transliteration_line(txt)
     if not val and cfg.vlm_fallback_model.strip() and cfg.vlm_fallback_model != cfg.vlm_model:
         try:
-            fb_cfg = cfg.model_copy(update={"vlm_model": cfg.vlm_fallback_model})
-            fb_txt = await asyncio.wait_for(_call_vlm_text(prompt, None, fb_cfg), timeout=20.0)
+            fb_cfg = tr_cfg.model_copy(update={"vlm_model": cfg.vlm_fallback_model})
+            fb_txt = await asyncio.wait_for(_call_vlm_text(prompt, None, fb_cfg), timeout=16.0)
             val = _extract_transliteration_line(fb_txt)
         except Exception:
             val = ""
     return val
 
 
-async def _transliterate_single_title(text: str, cfg: AppConfig) -> str:
+async def _transliterate_single_title(text: str, cfg: AppConfig, *, seg_timeout: float = 24.0) -> str:
     segments = [s.strip() for s in _LATIN_SEG_SPLIT_RE.split(text) if s.strip()]
     if len(segments) <= 1:
         tok_cap = 5 if _is_cyrillic_title(text) else 3
@@ -398,8 +403,21 @@ async def _transliterate_single_title(text: str, cfg: AppConfig) -> str:
     segs = [s for s in segments[:3] if len(s) >= 3]
     if not segs:
         return ""
-    results = await asyncio.gather(*(_translate_title_segment(s, cfg) for s in segs))
-    pieces = [p for p in results if p]
+    seg_tasks = [asyncio.create_task(_translate_title_segment(s, cfg)) for s in segs]
+    done, pending = await asyncio.wait(seg_tasks, timeout=seg_timeout)
+    for t in pending:
+        t.cancel()
+    if pending:
+        await asyncio.gather(*pending, return_exceptions=True)
+    pieces: list[str] = []
+    for t in seg_tasks:
+        if t in done and not t.cancelled():
+            try:
+                val = t.result()
+                if val:
+                    pieces.append(val)
+            except Exception:
+                pass
     return " ".join(pieces) if pieces else ""
 
 
@@ -410,8 +428,8 @@ async def transliterate_latin_titles(texts: list[str], cfg: AppConfig) -> list[s
     a title passes. JM stores Chinese/Japanese titles only, so a foreign title can
     never match no matter how accurate it is.
 
-    Titles and segments run concurrently under a shared 30s budget so slow fallback
-    endpoints finish cleanly without stalling the whole search indefinitely.
+    Titles and segments run concurrently under a shared 28s budget so slow fallback
+    endpoints finish cleanly without discarding already-completed title segments.
     """
     if not cfg.vlm_api_key.strip():
         return []
@@ -421,7 +439,7 @@ async def transliterate_latin_titles(texts: list[str], cfg: AppConfig) -> list[s
         return []
 
     tasks = [asyncio.create_task(_transliterate_single_title(text, cfg)) for text in qualified]
-    done, pending = await asyncio.wait(tasks, timeout=30.0)
+    done, pending = await asyncio.wait(tasks, timeout=28.0)
     for task in pending:
         task.cancel()
     if pending:
