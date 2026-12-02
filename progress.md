@@ -746,7 +746,12 @@
 
 ### Testing
 - `.venv\Scripts\python.exe -m pytest -q` → `144 passed, 8 skipped, 1 warning in 17.46s`（新增 4 项单测：西里尔回声触发 fallback 转写、OCR 过滤汉化组成员行、SauceNAO `Creator:` 转作者且不产生 `Creator` 书名、新 Bing SERP / 汉化组噪音拦截；15 题离线冻结夹具全部通过）。
-- 实网定向 4 例验证（`V07,V15,V18,V24`）：待下一步执行 `probe_tier1`（当前未跑实网）。
+- 实网定向 4 例验证（`probe_tier1`，提交 `cbd6f17`，`deep` 模式，`cases=V07,V15,V18,V24`，启用 `deepseek-v4-pro` 回退）：
+  - **V15 (`V15_cover_mobile`)**：从 `full_opt` 的 `exact_r=2 / ver=False / 45.79s` 恢复为 **`exact_r=1 / work_r=1 / ver=True (p1) / 32.94s` (`OK_EXACT`)**（`Creator: pyon-kti` 未再污染查询，且并列 100 分强候选获得了足够快验时间，同时实锤合刊 `1216997` 与单话 `351644`）。
+  - **V07 (`V07_cover_full`)**：`FAIL_JM_RECALL`（`132.2s`）。OCR 汉化组署名（`翻译:比狼少`、`嵌字:啾比猪比`）已被彻底清除；但本轮 `vlm=empty(0,19028ms)`，且 Google Lens / E-Hentai 未返回 `みさお。` / `しまい×きょーだい`。
+  - **V18 (`V18_page_full`)**：`FAIL_JM_RECALL`（`205.15s`）。日志出现 `vlm: vlm 执行超时 (30s)`，Google Lens 返回了 `Cross My Heart ~ Tsundere Fuuki Iin to Kinpatsu`，但慢速转写链路未能在本轮返回日文译名。
+  - **V24 (`V24_page_crop`)**：`FAIL_JM_RECALL`（`200.45s`）。西里尔管道完整触发，Yandex 的 `Фукуяма Наото Succubatic` 被转写为 **`福山直人 サキュバティック`** 并自动拆出作者线索 **`福山直人`** 进入 `auto_queries`，但真值作者使用罕见当て字 **`復八磨直兎`**，仅靠文本音译无法从常见汉字 `福山直人` 映射到当て字笔名。
+  - 另于 V07 / V24 实网日志新观察到 Bing 噪音：`日本語学習におすすめのサイト10選!初心者・中級者向け会話や`、`Japanese Vocabulary (Kotoba) from Beginner to Advanced`。
 
 ### Notes
 - 改动文件：`app/engines/vlm.py`、`app/server.py`、`app/engines/ocr.py`、`app/engines/saucenao.py`、`app/engines/bing.py`、`app/jm/clue_extractor.py`、`tests/test_vlm_and_bridge.py`、`tests/test_ocr.py`、`tests/test_clue_extractor.py`。
