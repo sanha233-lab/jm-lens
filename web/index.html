@@ -436,6 +436,12 @@
 
         <label class="field-label" style="margin-top:10px;">模型名称</label>
         <input id="cfgVlmModel" type="text" class="text-input" placeholder="gpt-4o-mini / gemini-2.5-flash / Qwen2.5-VL..." />
+
+        <label class="field-label" style="margin-top:10px;">回退模型名称（选填）</label>
+        <input id="cfgVlmFallbackModel" type="text" class="text-input" placeholder="选填：主模型拒答/超时时的回退模型（如 deepseek-v4-pro）" />
+
+        <label class="field-label" style="margin-top:10px;">自定义 VLM System Prompt（选填，仅存本机）</label>
+        <textarea id="cfgVlmSystemPrompt" class="textarea-input" rows="3" placeholder="选填：自定义 VLM System Prompt（留空使用内置书目编目提示词，仅存本机）"></textarea>
       </div>
 
       <div class="setting-group">
@@ -445,6 +451,10 @@
 
         <label class="field-label" style="margin-top:10px;">E-Hentai / ExHentai Cookie（选填）</label>
         <textarea id="cfgEhentaiCookies" class="textarea-input" rows="3" placeholder="ipb_member_id=...; ipb_pass_hash=...; igneous=..."></textarea>
+        <div style="display:flex;gap:8px;align-items:center;margin-top:6px;">
+          <button type="button" id="ehLoginCookieBtn" class="btn btn-secondary btn-xs">打开浏览器登录并自动获取 Cookie</button>
+          <span id="ehLoginCookieHint" class="field-hint" style="margin-top:0;"></span>
+        </div>
 
         <label class="toggle-row" style="margin-top:8px;">
           <span>使用 ExHentai (里站) 识图（需填写有效 Cookie）</span>

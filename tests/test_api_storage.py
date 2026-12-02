@@ -317,3 +317,151 @@ def test_search_accepts_optional_hint_author(tmp_path: Path):
     assert "指定画师/社团" in stream_resp.text
     assert "event: complete" in stream_resp.text
     assert "422866" in stream_resp.text
+
+
+def test_format_ehentai_cookie_header():
+    from app.engines.ehentai import format_ehentai_cookie_header
+
+    header_ex, has_ex = format_ehentai_cookie_header(
+        [
+            {"name": "igneous", "value": "mystery", "domain": ".e-hentai.org"},
+            {"name": "ipb_member_id", "value": "12345", "domain": ".e-hentai.org"},
+            {"name": "ipb_pass_hash", "value": "abcdef", "domain": ".e-hentai.org"},
+            {"name": "igneous", "value": "real_ex_val", "domain": ".exhentai.org"},
+        ]
+    )
+    assert header_ex == "ipb_member_id=12345; ipb_pass_hash=abcdef; igneous=real_ex_val"
+    assert has_ex is True
+
+    header_mystery, has_ex_mystery = format_ehentai_cookie_header(
+        [
+            {"name": "ipb_member_id", "value": "12345", "domain": ".e-hentai.org"},
+            {"name": "ipb_pass_hash", "value": "abcdef", "domain": ".e-hentai.org"},
+            {"name": "igneous", "value": "mystery", "domain": ".exhentai.org"},
+        ]
+    )
+    assert header_mystery == "ipb_member_id=12345; ipb_pass_hash=abcdef; igneous=mystery"
+    assert has_ex_mystery is False
+
+    missing, has_missing = format_ehentai_cookie_header(
+        [{"name": "ipb_member_id", "value": "12345", "domain": ".e-hentai.org"}]
+    )
+    assert missing == ""
+    assert has_missing is False
+
+
+def test_put_config_persists_vlm_fallback_and_system_prompt(tmp_path: Path):
+    client, _ = _make_test_client(tmp_path)
+    put_r = client.put(
+        "/api/config",
+        json={
+            "vlm_fallback_model": "deepseek-v4-pro",
+            "vlm_system_prompt": "Custom cataloging prompt",
+        },
+    )
+    assert put_r.status_code == 200
+    body = put_r.json()
+    assert body["vlm_fallback_model"] == "deepseek-v4-pro"
+    assert body["vlm_system_prompt"] == "Custom cataloging prompt"
+    loaded = client.get("/api/config").json()
+    assert loaded["vlm_fallback_model"] == "deepseek-v4-pro"
+    assert loaded["vlm_system_prompt"] == "Custom cataloging prompt"
+
+
+def test_search_ehentai_sends_fs_exp_only_when_exhentai_enabled(monkeypatch):
+    import app.engines.ehentai as eh_mod
+
+    recorded_parts: list[list[tuple[str, bytes]]] = []
+    recorded_urls: list[str] = []
+
+    class _FakeCurlMime:
+        def __init__(self):
+            self.parts: list[tuple[str, bytes]] = []
+
+        def addpart(self, *, name: str, data: bytes, **_kwargs):
+            self.parts.append((name, data))
+
+        def close(self):
+            return None
+
+    class _FakeResp:
+        status_code = 200
+        text = "<html><div class='itg'></div><p>No unfiltered results</p></html>"
+        url = "https://exhentai.org/"
+
+    class _FakeSession:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url: str, *, multipart: _FakeCurlMime, **_kwargs):
+            recorded_urls.append(url)
+            recorded_parts.append(list(multipart.parts))
+            return _FakeResp()
+
+    monkeypatch.setattr(eh_mod, "CurlMime", _FakeCurlMime)
+    monkeypatch.setattr(eh_mod, "AsyncSession", _FakeSession)
+
+    cfg_ex = AppConfig(use_exhentai=True, ehentai_cookies="ipb_member_id=1; ipb_pass_hash=2; igneous=3")
+    asyncio.run(eh_mod.search_ehentai(b"img", cfg_ex))
+    assert recorded_urls[-1] == "https://upld.exhentai.org/upld/image_lookup.php"
+    ex_names = {n: d for n, d in recorded_parts[-1]}
+    assert ex_names["f_sfile"] == b"File Search"
+    assert ex_names["fs_similar"] == b"on"
+    assert ex_names["fs_exp"] == b"on"
+
+    cfg_pub = AppConfig(use_exhentai=False, ehentai_cookies="")
+    asyncio.run(eh_mod.search_ehentai(b"img", cfg_pub))
+    assert recorded_urls[-1] == "https://upld.e-hentai.org/image_lookup.php"
+    pub_names = {n: d for n, d in recorded_parts[-1]}
+    assert pub_names["f_sfile"] == b"File Search"
+    assert "fs_exp" not in pub_names
+
+
+def test_exhentai_login_cookies_endpoint_persists_and_handles_failure(tmp_path: Path, monkeypatch):
+    import app.server as server_mod
+
+    client, _ = _make_test_client(tmp_path)
+
+    async def fake_capture_ok(cfg: AppConfig, timeout_sec: int = 180) -> dict:
+        return {
+            "ok": True,
+            "has_exhentai": True,
+            "cookies": "ipb_member_id=111; ipb_pass_hash=222; igneous=333",
+            "cookie_names": ["ipb_member_id", "ipb_pass_hash", "igneous"],
+            "message": "已成功获取 ExHentai (里站) Cookie 并自动启用里站识图",
+        }
+
+    monkeypatch.setattr(server_mod, "capture_exhentai_cookies_via_browser", fake_capture_ok)
+    resp_ok = client.post("/api/ehentai/login-cookies")
+    assert resp_ok.status_code == 200
+    data_ok = resp_ok.json()
+    assert data_ok["ok"] is True
+    assert data_ok["has_exhentai"] is True
+    assert data_ok["config"]["use_exhentai"] is True
+    assert data_ok["config"]["ehentai_cookies"] == "ipb_member_id=111; ipb_pass_hash=222; igneous=333"
+    saved = client.get("/api/config").json()
+    assert saved["use_exhentai"] is True
+    assert saved["ehentai_cookies"] == "ipb_member_id=111; ipb_pass_hash=222; igneous=333"
+
+    async def fake_capture_fail(cfg: AppConfig, timeout_sec: int = 180) -> dict:
+        return {
+            "ok": False,
+            "has_exhentai": False,
+            "cookies": "",
+            "cookie_names": [],
+            "message": "等待登录超时或浏览器已关闭，未获取到 Cookie",
+        }
+
+    monkeypatch.setattr(server_mod, "capture_exhentai_cookies_via_browser", fake_capture_fail)
+    resp_fail = client.post("/api/ehentai/login-cookies")
+    assert resp_fail.status_code == 200
+    data_fail = resp_fail.json()
+    assert data_fail["ok"] is False
+    assert "未获取到 Cookie" in data_fail["message"]
+    assert client.get("/api/config").json()["ehentai_cookies"] == "ipb_member_id=111; ipb_pass_hash=222; igneous=333"

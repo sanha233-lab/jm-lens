@@ -1170,6 +1170,8 @@ function populateSettingsForm(cfg) {
   $("cfgVlmBaseUrl").value = cfg.vlm_base_url || "https://api.openai.com/v1";
   $("cfgVlmApiKey").value = cfg.vlm_api_key || "";
   $("cfgVlmModel").value = cfg.vlm_model || "gpt-4o-mini";
+  if ($("cfgVlmFallbackModel")) $("cfgVlmFallbackModel").value = cfg.vlm_fallback_model || "";
+  if ($("cfgVlmSystemPrompt")) $("cfgVlmSystemPrompt").value = cfg.vlm_system_prompt || "";
   $("cfgSaucenaoKey").value = cfg.saucenao_api_key || "";
   $("cfgEhentaiCookies").value = cfg.ehentai_cookies || "";
   $("cfgUseExhentai").checked = Boolean(cfg.use_exhentai);
@@ -1246,6 +1248,37 @@ async function triggerWd14Download() {
   }
 }
 
+async function triggerExhentaiLoginCookies() {
+  const btn = $("ehLoginCookieBtn");
+  const hint = $("ehLoginCookieHint");
+  if (!btn) return;
+  btn.disabled = true;
+  if (hint) {
+    hint.textContent = "正在打开本机浏览器，请登录 E-Hentai 账号（登录完成后会自动关闭并回填）...";
+  }
+  try {
+    const res = await ApiClient.captureExhentaiCookies();
+    if (res && res.ok) {
+      if (res.config) {
+        state.config = res.config;
+        populateSettingsForm(res.config);
+      }
+      if (hint) hint.textContent = res.message || "已获取 Cookie";
+      showToast(res.message || "已获取并保存 E站 Cookie", "ok");
+    } else {
+      const msg = (res && res.message) || "未获取到 Cookie";
+      if (hint) hint.textContent = msg;
+      showToast(msg, "err");
+    }
+  } catch (err) {
+    const msg = err && err.message ? err.message : String(err);
+    if (hint) hint.textContent = `获取失败: ${msg}`;
+    showToast(`获取 E站 Cookie 失败: ${msg}`, "err");
+  } finally {
+    btn.disabled = false;
+  }
+}
+
 function openSettings() {
   toggleEnginePopover(false);
   if (state.config) populateSettingsForm(state.config);
@@ -1275,6 +1308,8 @@ async function saveSettings() {
       vlm_base_url: $("cfgVlmBaseUrl").value.trim(),
       vlm_api_key: $("cfgVlmApiKey").value.trim(),
       vlm_model: $("cfgVlmModel").value.trim(),
+      vlm_fallback_model: $("cfgVlmFallbackModel") ? $("cfgVlmFallbackModel").value.trim() : "",
+      vlm_system_prompt: $("cfgVlmSystemPrompt") ? $("cfgVlmSystemPrompt").value.trim() : "",
       saucenao_api_key: $("cfgSaucenaoKey").value.trim(),
       ehentai_cookies: $("cfgEhentaiCookies").value.trim(),
       use_exhentai: $("cfgUseExhentai").checked,
@@ -1769,6 +1804,7 @@ async function initApp() {
   $("saveSettingsBtn").addEventListener("click", saveSettings);
   $("testConnBtn").addEventListener("click", runConnectivityTest);
   if ($("wd14DownloadBtn")) $("wd14DownloadBtn").addEventListener("click", triggerWd14Download);
+  if ($("ehLoginCookieBtn")) $("ehLoginCookieBtn").addEventListener("click", triggerExhentaiLoginCookies);
 
   // Lightbox & Compare Modal
   $("specimenThumbBox").addEventListener("click", () => {

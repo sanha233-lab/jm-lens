@@ -85,6 +85,7 @@ class AppConfig(BaseModel):
     # moderation often answers with prose instead). A slow but permissive model paired
     # with a fast strict one covers both: the fast path stays fast, refusals get retried.
     vlm_fallback_model: str = ""
+    vlm_system_prompt: str = ""
     browser_executable: str = ""
     enable_page_verify: bool = True
     page_verify_top_n: int = Field(default=6, ge=1, le=12)

@@ -21,6 +21,7 @@ from pydantic import BaseModel, Field
 from app.config import AppConfig, ConfigManager, detect_system_proxy
 from app.engines.browser_helper import find_system_browser
 from app.engines.dialogue_web import search_dialogue_web, select_rare_dialogue_queries
+from app.engines.ehentai import capture_exhentai_cookies_via_browser
 from app.engines.models import EngineResult, ExtractedClue, JmCandidate, SearchPayload, UpstreamHit
 from app.engines.ocr import get_cached_ocr_text_boxes
 from app.engines.orchestrator import (
@@ -198,6 +199,8 @@ class ConfigUpdateRequest(BaseModel):
     vlm_base_url: str | None = None
     vlm_api_key: str | None = None
     vlm_model: str | None = None
+    vlm_fallback_model: str | None = None
+    vlm_system_prompt: str | None = None
     browser_executable: str | None = None
     enable_page_verify: bool | None = None
     page_verify_top_n: int | None = None
@@ -357,6 +360,34 @@ def create_app(
     async def wd14_model_download() -> dict[str, Any]:
         cfg = cfg_mgr.load()
         return start_wd14_download(cfg)
+
+    @app.post("/api/ehentai/login-cookies")
+    async def capture_exhentai_cookies() -> dict[str, Any]:
+        cfg = cfg_mgr.load()
+        res = await capture_exhentai_cookies_via_browser(cfg, timeout_sec=180)
+        if res.get("ok") and res.get("cookies"):
+            updated = cfg_mgr.update(
+                {
+                    "ehentai_cookies": res["cookies"],
+                    "use_exhentai": bool(res.get("has_exhentai")),
+                }
+            )
+            cfg_data = updated.model_dump()
+            cfg_data["effective_proxy"] = updated.resolve_proxy()
+            cfg_data["detected_system_proxy"] = detect_system_proxy()
+            return {
+                "ok": True,
+                "has_exhentai": bool(res.get("has_exhentai")),
+                "cookie_names": res.get("cookie_names", []),
+                "message": res.get("message", ""),
+                "config": cfg_data,
+            }
+        return {
+            "ok": False,
+            "has_exhentai": False,
+            "cookie_names": [],
+            "message": res.get("message", "获取失败"),
+        }
 
     async def _load_input_image(
         file: UploadFile | None,

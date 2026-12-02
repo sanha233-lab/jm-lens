@@ -196,3 +196,84 @@ def test_transliterate_cyrillic_title_echo_triggers_fallback_to_japanese(monkeyp
     out = asyncio.run(transliterate_latin_titles(["Фукуяма Наото Succubatic"], cfg))
     assert out == ["復八磨直兎 サキュバティック"]
     assert [m for m, _ in calls] == ["fast-strict", "slow-permissive"]
+
+
+def test_vlm_prompts_neutralized_and_preserve_json_keys():
+    from app.engines.vlm import SYNTHESIZE_PROMPT_TMPL, VISUAL_DETECTIVE_PROMPT
+
+    assert "禁漫" not in VISUAL_DETECTIVE_PROMPT
+    assert "巨乳" not in VISUAL_DETECTIVE_PROMPT
+    assert "禁漫" not in SYNTHESIZE_PROMPT_TMPL
+    assert "巨乳" not in SYNTHESIZE_PROMPT_TMPL
+    for key in (
+        "title_guesses",
+        "author_guesses",
+        "ip_or_fandom",
+        "character_names",
+        "key_dialogue_or_watermarks",
+        "jm_search_queries",
+        "fallback_jm_tags",
+        "has_ai_watermark",
+    ):
+        assert f'"{key}"' in VISUAL_DETECTIVE_PROMPT
+    synth_formatted = SYNTHESIZE_PROMPT_TMPL.format(hits_text="- sample")
+    for key in (
+        "japanese_titles",
+        "traditional_chinese_titles",
+        "authors_or_circles",
+        "ip_or_characters",
+        "fallback_jm_tags",
+    ):
+        assert f'"{key}"' in synth_formatted
+
+
+def test_vlm_payload_builders_inject_optional_system_prompt():
+    oa_empty = _build_openai_payload("gpt-4o-mini", "hello", None, system_prompt="")
+    assert [m["role"] for m in oa_empty["messages"]] == ["user"]
+    oa_sys = _build_openai_payload("gpt-4o-mini", "hello", None, system_prompt="SYS")
+    assert [m["role"] for m in oa_sys["messages"]] == ["system", "user"]
+    assert oa_sys["messages"][0]["content"] == "SYS"
+
+    gm_empty = _build_gemini_payload("hello", None, system_prompt="")
+    assert "systemInstruction" not in gm_empty
+    gm_sys = _build_gemini_payload("hello", None, system_prompt="SYS")
+    assert gm_sys["systemInstruction"] == {"parts": [{"text": "SYS"}]}
+
+
+def test_call_vlm_text_uses_custom_or_default_system_prompt(monkeypatch):
+    import app.engines.vlm as vlm_mod
+    from app.engines.vlm import DEFAULT_VLM_SYSTEM_PROMPT, _call_vlm_text
+
+    sent_payloads: list[dict] = []
+
+    class _FakeResponse:
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict:
+            return {"choices": [{"message": {"content": '{"title_guesses": ["Test"]}'}}]}
+
+    class _FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url: str, **kwargs):
+            sent_payloads.append(kwargs["json"])
+            return _FakeResponse()
+
+    monkeypatch.setattr(vlm_mod.httpx, "AsyncClient", _FakeAsyncClient)
+
+    cfg_default = AppConfig(vlm_provider="openai", vlm_api_key="test-key", vlm_model="m1", vlm_system_prompt="")
+    res_default = asyncio.run(_call_vlm_text("ping", None, cfg_default))
+    assert "Test" in res_default
+    assert sent_payloads[-1]["messages"][0] == {"role": "system", "content": DEFAULT_VLM_SYSTEM_PROMPT}
+
+    cfg_custom = AppConfig(vlm_provider="openai", vlm_api_key="test-key", vlm_model="m1", vlm_system_prompt="Custom Policy")
+    asyncio.run(search_vlm_visual(b"fake-img", cfg_custom))
+    assert sent_payloads[-1]["messages"][0] == {"role": "system", "content": "Custom Policy"}

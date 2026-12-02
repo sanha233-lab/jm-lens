@@ -756,3 +756,30 @@
 ### Notes
 - 改动文件：`app/engines/vlm.py`、`app/server.py`、`app/engines/ocr.py`、`app/engines/saucenao.py`、`app/engines/bing.py`、`app/jm/clue_extractor.py`、`tests/test_vlm_and_bridge.py`、`tests/test_ocr.py`、`tests/test_clue_extractor.py`。
 - 回滚点：`f22660b`。
+
+
+## 2026-12-02 - Task: VLM 去敏编目提示词与自定义 System Prompt 支持、ExHentai 一键登录取 Cookie 与删除线画廊检索
+
+### What was done
+- `app/config.py`、`app/engines/vlm.py`、`app/server.py`：
+  1. 新增配置字段 `vlm_system_prompt: str = ""`（`ConfigUpdateRequest` 同步暴露 `vlm_fallback_model` 与 `vlm_system_prompt`）。
+  2. 在 `app/engines/vlm.py` 新增默认中性书目编目系统提示词 `DEFAULT_VLM_SYSTEM_PROMPT`，并对 `VISUAL_DETECTIVE_PROMPT` 与 `SYNTHESIZE_PROMPT_TMPL` 去除“禁漫 / 同人本 / 巨乳”等触发词、保留全部 JSON 输出字段键名；`_build_openai_payload` / `_build_gemini_payload` / `_call_vlm_text` 支持注入自定义 `vlm_system_prompt`（留空时回退至 `DEFAULT_VLM_SYSTEM_PROMPT`）。
+  3. 未把用户本机策略全文写死进公共仓库，改为设置项与环境变量按需注入，仅保存在本地配置或评测进程环境。
+- `app/engines/ehentai.py` & `app/server.py`：
+  1. `search_ehentai` 上传表单补齐 `f_sfile=File Search`，启用 ExHentai (里站) 时额外附带 `fs_exp=on` 以纳入已删除/Expunged 画廊结果。
+  2. 新增 `format_ehentai_cookie_header`（优先保留 `.exhentai.org` 有效 `igneous`、校验必需的 `ipb_member_id` + `ipb_pass_hash`）及 `capture_exhentai_cookies_via_browser`（拉起本机可见 Edge/Chrome 打开 E-Hentai 登录页，检测登录态并顺访 `exhentai.org` 读取 `igneous` 后自动回填）。
+  3. `app/server.py` 新增 `POST /api/ehentai/login-cookies`，成功获取后自动写入 `ehentai_cookies` 并在取得有效 `igneous` 时自动开启 `use_exhentai`。
+- `web/index.html`、`web/js/api.js`、`web/js/app.js`：设置抽屉新增 `vlm_fallback_model` 与 `vlm_system_prompt` 输入框，以及 E站 Cookie 区域「打开浏览器登录并自动获取 Cookie」按钮与状态提示。
+- 仓库外基准脚本 `jm-lens-benchmark-15/run_benchmark_15.py` 同步支持 `JM_VLM_SYSTEM_PROMPT` / `JM_VLM_SYSTEM_PROMPT_FILE` 与 `JM_EHENTAI_COOKIES` / `JM_USE_EXHENTAI`（不入当前仓库）。
+
+### Testing
+- `deepseek-v4.1-flash` 实网 A/B/C 对比（`V07` / `V18` / `V20`）：
+  - `V18`：旧提示词（`A_old`）8.1s 拒答；去敏编目提示词（`B_neutral`）与自定义 System Prompt+去敏提示词（`C_1txt+neutral`）均正常返回 JSON 角色/台词线索（10.4s / 8.7s）。
+  - `V20`：旧提示词（`A_old`，2.9s）与去敏提示词（`B_neutral`，5.8s）均拒答；`C_1txt+neutral` 正常返回 JSON 标签线索（15.9s）。
+  - `V07`：A/B/C 三组在 `deepseek-v4.1-flash` 上均未返回有效 JSON（旧/C 拒答、B 25s 超时），该类封面仍需依赖 `vlm_fallback_model`（如 `deepseek-v4-pro`）或不拒答主模型。
+- `.venv\Scripts\python.exe -m pytest -q` → `151 passed, 8 skipped, 1 warning in 16.49s`（新增 7 项单测覆盖去敏提示词键名、OpenAI/Gemini System Prompt 注入、Cookie 格式化规则、`fs_exp=on` 表单参数、`PUT /api/config` 与 `POST /api/ehentai/login-cookies`）。
+- 实网点击浏览器登录取 ExHentai Cookie 链路：待用户确认唤起浏览器登录（当前未弹出可见登录窗口，未做实网登录验证）。
+
+### Notes
+- 改动文件：`app/config.py`、`app/engines/vlm.py`、`app/engines/ehentai.py`、`app/server.py`、`web/index.html`、`web/js/api.js`、`web/js/app.js`、`tests/test_vlm_and_bridge.py`、`tests/test_api_storage.py`。
+- 回滚点：`bf5a694`。

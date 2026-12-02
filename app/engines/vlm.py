@@ -15,24 +15,30 @@ from app.config import AppConfig
 from app.engines.models import EngineResult, UpstreamHit
 from app.image_utils import load_image_from_bytes, prepare_search_image
 
-VISUAL_DETECTIVE_PROMPT = """你是资深日漫/同人本/商业单行本识图与元数据侦探。
-仔细观察这张漫画/插画截图，提取一切可用于检索 **禁漫（JMComic）** 的关键线索，严格仅输出一个 JSON 对象，不要附加任何解释或 Markdown：
+DEFAULT_VLM_SYSTEM_PROMPT = (
+    "You are a manga bibliographic cataloging and OCR indexing assistant for a private digital library. "
+    "Your task is strictly factual metadata extraction: identify visible Japanese/Chinese title text, "
+    "author/artist names or signatures, source franchise/character names, and neutral visual catalog tags. "
+    "Do not describe explicit acts; only return bibliographic metadata as valid JSON."
+)
+
+VISUAL_DETECTIVE_PROMPT = """请作为日文漫画/插画书目编目与 OCR 识别助手，观察这张漫画/插画截图，提取可用于检索书目数据库的客观元数据，严格仅输出一个 JSON 对象，不要附加任何解释或 Markdown：
 {
   "title_guesses": ["最可能的日文或中文书名（最多2个，无把握留空）"],
   "author_guesses": ["若画风/水印/署名明显可辨识出画师或社团名，填入，否则空数组"],
-  "ip_or_fandom": "若为明确二次同人（如 艦これ / 原神 / 碧藍檔案 / DeepSeek娘 等），填精准作品或IP名，否则空字符串",
+  "ip_or_fandom": "若为明确二次创作/衍生作品（如 艦これ / 原神 / 碧藍檔案 / Fate 等），填精准作品或IP名，否则空字符串",
   "character_names": ["画面中辨识度高或台词明确提到的角色名（如 電 / シエスタ / 優奈）"],
-  "key_dialogue_or_watermarks": ["核心标题文字、特有台词或水印文字（忽略时间、电量、页码等手机界面图标）"],
-  "jm_search_queries": ["按精确度排序的 2~4 个最适合直接搜索 JMComic 的关键词（优先日文原名/画师/独有角色名，不要太长）"],
-  "fallback_jm_tags": ["2~4 个高辨识度中文标签，用于兜底召回，如 女僕 / 獸耳 / 雙馬尾 / 巨乳 / 連褲襪 / 制服 / AI繪圖"],
+  "key_dialogue_or_watermarks": ["核心标题文字、特有台词或署名水印文字（忽略时间、电量、页码等界面图标）"],
+  "jm_search_queries": ["按精确度排序的 2~4 个最适合直接检索漫画书目库的关键词（优先日文原名/画师/独有角色名，不要太长）"],
+  "fallback_jm_tags": ["2~4 个高辨识度繁体视觉分类标签，用于兜底召回，如 女僕 / 獸耳 / 雙馬尾 / 制服 / 眼鏡 / 校園 / AI繪圖"],
   "has_ai_watermark": false
 }"""
 
-SYNTHESIZE_PROMPT_TMPL = """你正在汇总多个外站识图引擎（Yandex/Bing/Google Lens/Baidu/SauceNAO/E-Hentai/OCR）返回的结果，为禁漫（JMComic）精确反查清洗并还原线索。
+SYNTHESIZE_PROMPT_TMPL = """你正在汇总多个外站识图引擎（Yandex/Bing/Google Lens/Baidu/SauceNAO/E-Hentai/OCR）返回的结果，为漫画书目数据库精确反查清洗并还原元数据。
 已知外站结果摘要：
 {hits_text}
 
-请结合画面本身和以上外站标题（重点处理其中的罗马音、英文、混乱空格、泰文噪点或同人系列名，将其准确还原成对应的日文原名/汉字原名与画师/社团名），严格仅输出一个 JSON 对象：
+请结合画面本身和以上外站标题（重点处理其中的罗马音、英文、俄文、混乱空格、泰文噪点或系列名，将其准确还原成对应的日文原名/汉字原名与画师/社团名），严格仅输出一个 JSON 对象：
 {{
   "japanese_titles": ["还原出的精准日文原名/汉字书名（如 魔砲少女シエスタ、冷たい微熱、デコ×デコ）"],
   "traditional_chinese_titles": ["对应的繁体中文书名（如有）"],
@@ -63,7 +69,12 @@ def _parse_vlm_json(raw_text: str) -> dict[str, Any]:
         return {}
 
 
-def _build_openai_payload(model: str, prompt: str, img_b64: str | None = None) -> dict[str, Any]:
+def _build_openai_payload(
+    model: str,
+    prompt: str,
+    img_b64: str | None = None,
+    system_prompt: str = "",
+) -> dict[str, Any]:
     content: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
     if img_b64:
         content.append(
@@ -72,9 +83,14 @@ def _build_openai_payload(model: str, prompt: str, img_b64: str | None = None) -
                 "image_url": {"url": f"data:image/jpeg;base64,{img_b64}"},
             }
         )
+    messages: list[dict[str, Any]] = []
+    sys_clean = (system_prompt or "").strip()
+    if sys_clean:
+        messages.append({"role": "system", "content": sys_clean})
+    messages.append({"role": "user", "content": content})
     return {
         "model": model or "gpt-4o-mini",
-        "messages": [{"role": "user", "content": content}],
+        "messages": messages,
         "temperature": 0.15,
         # Reasoning models bill their chain of thought against this same budget. At
         # 900 the thinking alone sometimes consumed it all, returning an empty
@@ -83,14 +99,22 @@ def _build_openai_payload(model: str, prompt: str, img_b64: str | None = None) -
     }
 
 
-def _build_gemini_payload(prompt: str, img_b64: str | None = None) -> dict[str, Any]:
+def _build_gemini_payload(
+    prompt: str,
+    img_b64: str | None = None,
+    system_prompt: str = "",
+) -> dict[str, Any]:
     parts: list[dict[str, Any]] = [{"text": prompt}]
     if img_b64:
         parts.append({"inline_data": {"mime_type": "image/jpeg", "data": img_b64}})
-    return {
+    payload: dict[str, Any] = {
         "contents": [{"role": "user", "parts": parts}],
         "generationConfig": {"temperature": 0.15, "maxOutputTokens": 900},
     }
+    sys_clean = (system_prompt or "").strip()
+    if sys_clean:
+        payload["systemInstruction"] = {"parts": [{"text": sys_clean}]}
+    return payload
 
 
 async def _call_vlm_text(prompt: str, image_bytes: bytes | None, cfg: AppConfig) -> str:
@@ -111,6 +135,7 @@ async def _call_vlm_text(prompt: str, image_bytes: bytes | None, cfg: AppConfig)
     timeout = max(20, min(60, int(cfg.request_timeout)))
     model = (cfg.vlm_model or "").strip() or ("gemini-2.5-flash" if cfg.vlm_provider == "gemini" else "gpt-4o-mini")
     base = (cfg.vlm_base_url or "").strip().rstrip("/")
+    sys_prompt = (cfg.vlm_system_prompt or "").strip() or DEFAULT_VLM_SYSTEM_PROMPT
 
     async with httpx.AsyncClient(proxy=proxy, timeout=timeout, follow_redirects=True) as client:
         if cfg.vlm_provider == "gemini":
@@ -122,7 +147,7 @@ async def _call_vlm_text(prompt: str, image_bytes: bytes | None, cfg: AppConfig)
                 url,
                 params={"key": api_key},
                 headers={"Content-Type": "application/json"},
-                json=_build_gemini_payload(prompt, img_b64),
+                json=_build_gemini_payload(prompt, img_b64, system_prompt=sys_prompt),
             )
             resp.raise_for_status()
             data = resp.json()
@@ -142,7 +167,7 @@ async def _call_vlm_text(prompt: str, image_bytes: bytes | None, cfg: AppConfig)
                 "Authorization": f"Bearer {api_key}",
                 "Content-Type": "application/json",
             },
-            json=_build_openai_payload(model, prompt, img_b64),
+            json=_build_openai_payload(model, prompt, img_b64, system_prompt=sys_prompt),
         )
         resp.raise_for_status()
         data = resp.json()

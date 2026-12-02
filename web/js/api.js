@@ -109,6 +109,10 @@ const ApiClient = {
     return this.request("/api/models/wd14/download", { method: "POST" });
   },
 
+  captureExhentaiCookies() {
+    return this.request("/api/ehentai/login-cookies", { method: "POST" });
+  },
+
   getHistory(limit = 60) {
     return this.request(`/api/history?limit=${limit}`);
   },
