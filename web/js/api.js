@@ -109,7 +109,14 @@ const ApiClient = {
     return this.request("/api/models/wd14/download", { method: "POST" });
   },
 
-  captureExhentaiCookies() {
+  captureExhentaiCookies(opts = null) {
+    if (opts && typeof opts === "object") {
+      return this.request("/api/ehentai/login-cookies", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(opts),
+      });
+    }
     return this.request("/api/ehentai/login-cookies", { method: "POST" });
   },
 

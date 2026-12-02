@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import shutil
 import weakref
 from collections.abc import Awaitable, Callable
@@ -14,26 +15,38 @@ from urllib.parse import urlparse
 from app.config import AppConfig
 
 _SEMAPHORES: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = weakref.WeakKeyDictionary()
+_INVISIBLE_PATH_RE = re.compile(r"[\ufeff\u200b-\u200f\u202a-\u202e\u2066-\u2069]")
 
 DEFAULT_BROWSER_CANDIDATES: tuple[str, ...] = (
-    r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-    r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
     r"C:\Program Files\Google\Chrome\Application\chrome.exe",
     r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+    r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+    r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
 )
 
 
+def clean_browser_executable_path(raw: str | None) -> str:
+    """Strip Windows Properties BiDi/BOM marks and outer quotes from a browser path."""
+    return _INVISIBLE_PATH_RE.sub("", str(raw or "")).strip().strip('"').strip("'").strip()
+
+
 def find_system_browser(preferred: str = "") -> str | None:
-    """Locate an installed Edge or Chrome executable on the host."""
+    """Locate an installed Chrome or Edge executable on the host."""
     candidates: list[str] = []
-    if preferred and preferred.strip():
-        candidates.append(preferred.strip().strip('"'))
+    cleaned_pref = clean_browser_executable_path(preferred)
+    if cleaned_pref:
+        pref_path = Path(cleaned_pref)
+        if pref_path.is_dir():
+            candidates.append(str(pref_path / "chrome.exe"))
+            candidates.append(str(pref_path / "msedge.exe"))
+        else:
+            candidates.append(cleaned_pref)
     local_app = os.environ.get("LOCALAPPDATA", "")
     if local_app:
         candidates.append(str(Path(local_app) / "Google" / "Chrome" / "Application" / "chrome.exe"))
         candidates.append(str(Path(local_app) / "Microsoft" / "Edge" / "Application" / "msedge.exe"))
     candidates.extend(DEFAULT_BROWSER_CANDIDATES)
-    for exe_name in ("msedge", "chrome", "google-chrome"):
+    for exe_name in ("chrome", "google-chrome", "msedge"):
         found = shutil.which(exe_name)
         if found:
             candidates.append(found)

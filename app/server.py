@@ -181,6 +181,12 @@ class ExternalUrlRequest(BaseModel):
     url: str = Field(..., min_length=5, max_length=2000)
 
 
+class ExhentaiLoginRequest(BaseModel):
+    browser_executable: str | None = None
+    proxy_mode: str | None = None
+    custom_proxy: str | None = None
+
+
 class ConfigUpdateRequest(BaseModel):
     proxy_mode: str | None = None
     custom_proxy: str | None = None
@@ -362,9 +368,16 @@ def create_app(
         return start_wd14_download(cfg)
 
     @app.post("/api/ehentai/login-cookies")
-    async def capture_exhentai_cookies() -> dict[str, Any]:
+    async def capture_exhentai_cookies(body: ExhentaiLoginRequest | None = None) -> dict[str, Any]:
         cfg = cfg_mgr.load()
-        res = await capture_exhentai_cookies_via_browser(cfg, timeout_sec=180)
+        run_cfg = cfg
+        if body is not None:
+            patch = body.model_dump(exclude_none=True)
+            if patch:
+                merged = cfg.model_dump()
+                merged.update(patch)
+                run_cfg = AppConfig.model_validate(merged)
+        res = await capture_exhentai_cookies_via_browser(run_cfg, timeout_sec=180)
         if res.get("ok") and res.get("cookies"):
             updated = cfg_mgr.update(
                 {

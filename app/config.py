@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import threading
 import urllib.request
 from pathlib import Path
@@ -129,6 +130,12 @@ class AppConfig(BaseModel):
         if not raw.startswith(("http://", "https://")):
             raw = f"https://{raw}"
         return raw
+
+    @field_validator("browser_executable", mode="before")
+    @classmethod
+    def _clean_browser_executable(cls, value: Any) -> str:
+        s = re.sub(r"[\ufeff\u200b-\u200f\u202a-\u202e\u2066-\u2069]", "", str(value or ""))
+        return s.strip().strip('"').strip("'").strip()
 
     def resolve_proxy(self) -> str | None:
         """Return effective proxy URL based on proxy_mode."""

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from pathlib import Path
 from typing import Any
 
 from curl_cffi import CurlMime
@@ -11,7 +12,11 @@ from curl_cffi.requests import AsyncSession
 from PicImageSearch.model.ehentai import EHentaiResponse
 
 from app.config import AppConfig
-from app.engines.browser_helper import _build_playwright_proxy, find_system_browser
+from app.engines.browser_helper import (
+    _build_playwright_proxy,
+    clean_browser_executable_path,
+    find_system_browser,
+)
 from app.engines.common import (
     classify_engine_error,
     parse_bracket_author_circle,
@@ -208,15 +213,33 @@ async def capture_exhentai_cookies_via_browser(
     cfg: AppConfig,
     timeout_sec: int = 180,
 ) -> dict[str, Any]:
-    """Open a visible Edge/Chrome window for E-Hentai login and capture ExHentai cookies."""
-    browser_exe = find_system_browser(cfg.browser_executable)
+    """Open a visible Chrome/Edge window for E-Hentai login and capture ExHentai cookies."""
+    explicit_raw = clean_browser_executable_path(cfg.browser_executable)
+    if explicit_raw:
+        p = Path(explicit_raw)
+        if p.is_dir():
+            if (p / "chrome.exe").is_file():
+                p = p / "chrome.exe"
+            elif (p / "msedge.exe").is_file():
+                p = p / "msedge.exe"
+        if not p.is_file():
+            return {
+                "ok": False,
+                "has_exhentai": False,
+                "cookies": "",
+                "cookie_names": [],
+                "message": f"指定的浏览器路径不存在，请检查路径: {explicit_raw}",
+            }
+        browser_exe: str | None = str(p)
+    else:
+        browser_exe = find_system_browser("")
     if not browser_exe:
         return {
             "ok": False,
             "has_exhentai": False,
             "cookies": "",
             "cookie_names": [],
-            "message": "未检测到本机 Edge 或 Chrome 浏览器",
+            "message": "未检测到本机 Chrome 或 Edge 浏览器",
         }
 
     from playwright.async_api import async_playwright

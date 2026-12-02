@@ -783,3 +783,25 @@
 ### Notes
 - 改动文件：`app/config.py`、`app/engines/vlm.py`、`app/engines/ehentai.py`、`app/server.py`、`web/index.html`、`web/js/api.js`、`web/js/app.js`、`tests/test_vlm_and_bridge.py`、`tests/test_api_storage.py`。
 - 回滚点：`bf5a694`。
+
+
+## 2026-12-02 - Task: 修复自定义/默认浏览器未选中 Chrome、不可见控制符导致回落 Edge 与按钮换行问题
+
+### What was done
+- `app/engines/browser_helper.py` & `app/config.py`：
+  1. 新增 `clean_browser_executable_path`（以及 `AppConfig.browser_executable` 的 `field_validator`），剥离 Windows 文件属性复制路径时常见的不可见 BiDi/BOM 字符（如 `U+202A` / `U+FEFF`）和外层引号，防止带不可见字符的 `chrome.exe` 路径 `is_file()` 失败。
+  2. 将 `DEFAULT_BROWSER_CANDIDATES` 与 `shutil.which` 自动检测顺序调整为 **Chrome 优先于 Edge**，并支持传入文件夹路径时自动查找其中的 `chrome.exe` / `msedge.exe`。
+- `app/engines/ehentai.py` & `app/server.py`：
+  1. `capture_exhentai_cookies_via_browser` 当显式配置了 `browser_executable` 但路径无效时，直接返回明确的错误提示，**不再静默回落启动 Edge**。
+  2. 新增 `ExhentaiLoginRequest` 模型，`POST /api/ehentai/login-cookies` 支持直接接收前端当前表单的 `browser_executable` / `proxy_mode` / `custom_proxy`（通过 `AppConfig.model_validate` 构造本次运行的临时配置），无需先点「保存设置」也能按界面当前填写的 Chrome 路径启动。
+- `web/index.html`、`web/js/api.js`、`web/js/app.js`：
+  1. 「打开浏览器登录并自动获取 Cookie」按钮改为单行不换行（`white-space:nowrap;flex-shrink:0;`）。
+  2. `triggerExhentaiLoginCookies` 调用接口时附带当前输入框中的浏览器路径与代理配置；成功回填 Cookie 时仅更新 `#cfgEhentaiCookies` 与 `#cfgUseExhentai`，不再用旧已保存配置冲掉用户尚未保存的浏览器路径等编辑项。
+
+### Testing
+- `.venv\Scripts\python.exe -m pytest -q` → `154 passed, 8 skipped, 1 warning in 17.65s`（新增 3 项单测：`test_clean_browser_path_and_chrome_priority`、`test_capture_exhentai_cookies_rejects_missing_explicit_browser`、`test_exhentai_login_cookies_forwards_browser_override`）。
+- 新版 `dist\JMLens\JMLens.exe` 启动弹窗抓取 Chrome Cookie：待关掉当前运行中的 EXE 重新打包后由用户实机点击验证（当前仅完成离线单测）。
+
+### Notes
+- 改动文件：`app/engines/browser_helper.py`、`app/config.py`、`app/engines/ehentai.py`、`app/server.py`、`web/index.html`、`web/js/api.js`、`web/js/app.js`、`tests/test_api_storage.py`。
+- 回滚点：`b639d25`。

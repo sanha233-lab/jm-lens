@@ -1257,11 +1257,17 @@ async function triggerExhentaiLoginCookies() {
     hint.textContent = "正在打开本机浏览器，请登录 E-Hentai 账号（登录完成后会自动关闭并回填）...";
   }
   try {
-    const res = await ApiClient.captureExhentaiCookies();
+    const opts = {
+      browser_executable: $("cfgBrowserExe") ? $("cfgBrowserExe").value.trim() : "",
+      proxy_mode: $("cfgProxyMode") ? $("cfgProxyMode").value : undefined,
+      custom_proxy: $("cfgCustomProxy") ? $("cfgCustomProxy").value.trim() : undefined,
+    };
+    const res = await ApiClient.captureExhentaiCookies(opts);
     if (res && res.ok) {
       if (res.config) {
         state.config = res.config;
-        populateSettingsForm(res.config);
+        $("cfgEhentaiCookies").value = res.config.ehentai_cookies || "";
+        $("cfgUseExhentai").checked = Boolean(res.config.use_exhentai);
       }
       if (hint) hint.textContent = res.message || "已获取 Cookie";
       showToast(res.message || "已获取并保存 E站 Cookie", "ok");

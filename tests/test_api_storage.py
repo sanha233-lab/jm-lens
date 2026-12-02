@@ -465,3 +465,66 @@ def test_exhentai_login_cookies_endpoint_persists_and_handles_failure(tmp_path: 
     assert data_fail["ok"] is False
     assert "未获取到 Cookie" in data_fail["message"]
     assert client.get("/api/config").json()["ehentai_cookies"] == "ipb_member_id=111; ipb_pass_hash=222; igneous=333"
+
+
+def test_clean_browser_path_and_chrome_priority(tmp_path: Path):
+    from app.engines.browser_helper import (
+        DEFAULT_BROWSER_CANDIDATES,
+        clean_browser_executable_path,
+        find_system_browser,
+    )
+
+    assert DEFAULT_BROWSER_CANDIDATES[0].lower().endswith("chrome.exe")
+
+    chrome_dir = tmp_path / "ChromeDir"
+    chrome_dir.mkdir()
+    fake_chrome = chrome_dir / "chrome.exe"
+    fake_chrome.write_bytes(b"")
+
+    dirty = f'\ufeff\u202a"{fake_chrome}"\u202c'
+    assert clean_browser_executable_path(dirty) == str(fake_chrome)
+    assert find_system_browser(dirty) == str(fake_chrome)
+    assert find_system_browser(str(chrome_dir)) == str(fake_chrome)
+    assert AppConfig(browser_executable=dirty).browser_executable == str(fake_chrome)
+
+
+def test_capture_exhentai_cookies_rejects_missing_explicit_browser(tmp_path: Path):
+    from app.engines.ehentai import capture_exhentai_cookies_via_browser
+
+    missing_exe = str(tmp_path / "nonexistent_chrome.exe")
+    res = asyncio.run(
+        capture_exhentai_cookies_via_browser(AppConfig(browser_executable=missing_exe), timeout_sec=5)
+    )
+    assert res["ok"] is False
+    assert "指定的浏览器路径不存在" in res["message"]
+
+
+def test_exhentai_login_cookies_forwards_browser_override(tmp_path: Path, monkeypatch):
+    import app.server as server_mod
+
+    client, _ = _make_test_client(tmp_path)
+    seen_cfgs: list[AppConfig] = []
+
+    async def fake_capture(cfg: AppConfig, timeout_sec: int = 180) -> dict:
+        seen_cfgs.append(cfg)
+        return {
+            "ok": False,
+            "has_exhentai": False,
+            "cookies": "",
+            "cookie_names": [],
+            "message": "mocked",
+        }
+
+    monkeypatch.setattr(server_mod, "capture_exhentai_cookies_via_browser", fake_capture)
+    resp = client.post(
+        "/api/ehentai/login-cookies",
+        json={
+            "browser_executable": "\u202a" + r'"C:\Custom\Chrome\chrome.exe"',
+            "proxy_mode": "custom",
+            "custom_proxy": "127.0.0.1:7897",
+        },
+    )
+    assert resp.status_code == 200
+    assert seen_cfgs[-1].browser_executable == r"C:\Custom\Chrome\chrome.exe"
+    assert seen_cfgs[-1].proxy_mode == "custom"
+    assert seen_cfgs[-1].resolve_proxy() == "http://127.0.0.1:7897"
