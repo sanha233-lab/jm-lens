@@ -857,7 +857,9 @@
 
 ### Testing
 - `.venv\Scripts\python.exe -m pytest -q` → `162 passed, 8 skipped, 1 warning in 20.67s`（新增 4 项单测：分片部分超时保留已完成段、轻量转写 System Prompt 传递、V20 省略中段同作归并且不误并第 1 话、新 SERP 垃圾词拦截；15 题离线冻结夹具全部通过）。
-- 实网 `V18, V20` 复测（`probe_iter2`）：待下一步运行验证（当前未完成实网验证）。
+- 实网 `V18, V20` 复测（`probe_iter2`，提交 `2d11d12`，启用 `1.txt` + `deepseek-v4-pro` 回退 + E站表站登录 Cookie）：
+  - **V18 (`V18_page_full`)**：**`OK_EXACT`（`exact_r=1 / work_r=1 / ver=True (p26) / 93.03s`）**！`auto_queries` 成功保住轻量文本通道产出的 **`ツンデレ風紀委員と金髪`**（不再受挂起分片拖累），同时 `大鸟可不敢乱转` 已被彻底清除，总耗时从此前 `183–222s` 腰斩至 `93.03s`。
+  - **V20 (`V20_page_full`)**：`FAIL_JM_RECALL`（`161.54s`）。本轮 `google_lens=empty(0,14061ms)` 且 `vlm=empty(0,9771ms)`，上游未返回 `生意気メイド` 真值线索（E-Hentai/Yandex 返回同题材邻居 `荒岸来歩`/`ほたてちゃん`）；同作简写归并逻辑已在单元测试验证，实网端到端效果依赖 Google Lens 召回该条目时的复现。
 
 ### Notes
 - 改动文件：`app/engines/vlm.py`、`app/server.py`、`app/jm/matcher.py`、`app/engines/bing.py`、`app/jm/clue_extractor.py`、`tests/test_vlm_and_bridge.py`、`tests/test_matcher.py`、`tests/test_clue_extractor.py`。
