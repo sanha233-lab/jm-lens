@@ -729,3 +729,25 @@
   1. `_translate_title_segment` 回退超时收紧到 `14.0s` 略偏紧（`deepseek-v4-pro` 实测常在 `12–24s`），可能影响 V18 英文标题还原稳定性。
   2. 实网日志中新增出现 `NHK WORLD-JAPAN`、`Easy Japanese「やさしい日本語」`、`ビジュアル検索(画像検索)とは?` 等 Bing 界面噪音词。
 - 回滚点：`942286b`。
+
+
+## 2026-12-02 - Task: 俄文西里尔标题/画师转写、三类高权重垃圾线索清洗与 VLM 回退超时恢复
+
+### What was done
+- `app/engines/vlm.py` & `app/server.py`：
+  1. 新增 `_is_cyrillic_title` / `_is_foreign_title`（保留 `_is_latin_title` 兼容），将 Yandex 返回的西里尔/俄文音译标题与作者（如 `Фукуяма Наото Succubatic`、`Неуверенная девушка (Jishin ga nai ko)`）纳入文本通道 VLM 转写；`_extract_transliteration_line` 拒收不含假名/汉字的回声响应以触发 `vlm_fallback_model` 回退；`_transliterate_single_title` 对西里尔字符串放宽分词上限至 5 个 token。
+  2. 恢复 `_translate_title_segment` 回退超时 `14.0s -> 20.0s`，并将 `transliterate_latin_titles` 共享并发上限从 `22.0s` 放宽至 `30.0s`。
+  3. `app/server.py` 将外文原名还原结果同步写入 `auto_q2` 与 `all_clues` 参与精排打分；当来源含西里尔字符时拆出首 token 作为 `kind="author"`（weight `0.95`）加入 `all_clues` / `auto_q2`，直接触发 JM 画师检索与第 3 波画师顺藤摸瓜。
+- 清洗三类高权重垃圾查询：
+  1. `app/engines/ocr.py` & `app/jm/clue_extractor.py`：新增 `SCANLATION_CREDIT_RE` / `_SCANLATION_CREDIT_RE`，过滤 `翻译:比狼少`、`嵌字:啾比猪比`、`校對：...` 等汉化组署名行。
+  2. `app/engines/saucenao.py` & `app/jm/clue_extractor.py`：`_parse_web_result_block` 先从 `.resulttitle` 剥离 `Creator:/Artist:/Author:/Member:` 行转入 `author` 字段；`clue_extractor.py` 新增 `_CREATOR_PREFIX_RE` 拦截历史形式并把 `creator`/`artist`/`author` 加入精确黑名单，杜绝 `Creator` 作为书名去搜 JM。
+  3. `app/engines/bing.py` & `app/jm/clue_extractor.py`：补充过滤 `full_opt` 实测新见 SERP 垃圾（`NHK WORLD-JAPAN`、`NHKワールド`、`nhk.or.jp`、`Easy Japanese「やさしい日本語」`、`ビジュアル検索(画像検索)とは?`、`無料・試し読み漫画`、`认真你就输啦`、`老司机漫画`、`Japanese Manga Comic Panels`、`Japanese Manga Face Sitting Art Style`、`Manga Character With ...`）。
+- `app/server.py`：第 1 波高置信快验预算从 `min(14, ...)` 提高至 `min(22, ...)`，避免并列 100 分强候选（如 V15 单话与合刊）被单个候補直接耗尽预算。
+
+### Testing
+- `.venv\Scripts\python.exe -m pytest -q` → `144 passed, 8 skipped, 1 warning in 17.46s`（新增 4 项单测：西里尔回声触发 fallback 转写、OCR 过滤汉化组成员行、SauceNAO `Creator:` 转作者且不产生 `Creator` 书名、新 Bing SERP / 汉化组噪音拦截；15 题离线冻结夹具全部通过）。
+- 实网定向 4 例验证（`V07,V15,V18,V24`）：待下一步执行 `probe_tier1`（当前未跑实网）。
+
+### Notes
+- 改动文件：`app/engines/vlm.py`、`app/server.py`、`app/engines/ocr.py`、`app/engines/saucenao.py`、`app/engines/bing.py`、`app/jm/clue_extractor.py`、`tests/test_vlm_and_bridge.py`、`tests/test_ocr.py`、`tests/test_clue_extractor.py`。
+- 回滚点：`f22660b`。

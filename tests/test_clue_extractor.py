@@ -595,6 +595,75 @@ def test_serp_ui_chrome_filtered_out_of_clues():
     assert "しまい×きょーだい" in auto_queries
 
 
+def test_saucenao_creator_prefix_becomes_author_and_not_title():
+    from pyquery import PyQuery as pq
+
+    from app.engines.saucenao import _parse_web_result_block
+
+    html = """
+    <div class="result">
+      <div class="resultsimilarityinfo">79.4%</div>
+      <div class="resultimage"><img src="/images/sample.jpg" /></div>
+      <div class="resulttitle">Creator: pyon-kti</div>
+      <div class="resultcontentcolumn">
+        <a href="https://www.pixiv.net/en/users/12345">pixiv</a>
+      </div>
+    </div>
+    """
+    parsed_hit = _parse_web_result_block(pq(html))
+    assert parsed_hit is not None
+    assert parsed_hit.author == "pyon-kti"
+    assert parsed_hit.title == ""
+
+    hits = [
+        UpstreamHit(engine="saucenao", title="Creator: takashima shoa", similarity=82.0),
+        UpstreamHit(engine="yandex", title="[HIGH:LAND (高嶋しょあ)] 放課後共犯者", similarity=85.0),
+    ]
+    auto_q, all_c = extract_clues_from_hits(hits, max_auto_queries=10)
+    all_titles = {c.query for c in all_c if c.kind in ("title", "title_tw", "title_cn", "author_title")}
+    all_authors = {c.query for c in all_c if c.kind == "author"}
+
+    assert "takashima shoa" in all_authors
+    assert "Creator" not in all_titles
+    assert "Creator: takashima shoa" not in all_titles
+    assert "Creator" not in {c.query for c in auto_q}
+
+
+def test_new_bing_serp_and_scanlation_credit_noise_blocked():
+    from app.engines.bing import _is_bing_noise
+    from app.jm.clue_extractor import _is_broken_fragment
+
+    noise_items = [
+        "NHK WORLD-JAPAN",
+        "Easy Japanese「やさしい日本語」 日本語(にほんご)の勉強",
+        "ビジュアル検索(画像検索)とは?重要性と対策方法を解説",
+        "认真你就输啦 (?ω?)ノ",
+        "Japanese Manga Comic Panels",
+        "Japanese Manga Face Sitting Art Style",
+        "無料・試し読み漫画【約6万作品】",
+        "老司机漫画",
+        "翻译:比狼少",
+    ]
+    for item in noise_items:
+        assert _is_broken_fragment(item), item
+
+    assert _is_bing_noise("NHK WORLD-JAPAN", "https://www3.nhk.or.jp/nhkworld/") is True
+    assert _is_bing_noise("Easy Japanese「やさしい日本語」", "https://www.nhk.or.jp/lesson/") is True
+    assert _is_bing_noise("ビジュアル検索(画像検索)とは?", "https://example.jp/article") is True
+    assert _is_bing_noise("认真你就输啦 (?ω?)ノ", "https://www.bilibili.com/read/cv1") is True
+    assert _is_bing_noise("正常漫画标题 [作者名]", "https://example.org/g/123") is False
+
+    hits = [UpstreamHit(engine="bing", title=item, similarity=86.0) for item in noise_items]
+    hits.append(UpstreamHit(engine="ehentai", title="[みさお。] しまい×きょーだい", author="みさお。", similarity=92.0))
+    auto_q, all_c = extract_clues_from_hits(hits, max_auto_queries=10)
+    all_queries = {c.query for c in all_c}
+    auto_queries = {c.query for c in auto_q}
+    for item in noise_items:
+        assert item not in all_queries
+        assert item not in auto_queries
+    assert "しまい×きょーだい" in auto_queries
+
+
 
 
 

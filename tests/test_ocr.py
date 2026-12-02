@@ -136,3 +136,18 @@ def test_ocr_caches_normalized_text_boxes_for_textless_retry():
     for x0, y0, x1, y1 in boxes:
         assert 0.0 <= x0 < x1 <= 1.0
         assert 0.0 <= y0 < y1 <= 1.0
+
+
+def test_ocr_ignores_scanlation_credit_lines_but_keeps_colon_titles():
+    lines = [
+        ("翻译:比狼少", 0.94),
+        ("嵌字:啾比猪比", 0.92),
+        ("校對：测试君", 0.91),
+        ("修图: 夜猫", 0.90),
+        ("秘密温泉:混汤旅馆", 0.93),
+    ]
+    hits = extract_ocr_clues_from_lines(lines)
+    titles = [h.title for h in hits]
+    assert "秘密温泉:混汤旅馆" in titles
+    for bad in ("翻译:比狼少", "嵌字:啾比猪比", "校對：测试君", "修图: 夜猫"):
+        assert bad not in titles

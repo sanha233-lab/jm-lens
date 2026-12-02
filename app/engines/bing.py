@@ -28,6 +28,7 @@ BING_NOISE_DOMAINS = (
     "psytoolkit.org",
     "wikipedia.org",
     "assets.clip-studio.com",
+    "nhk.or.jp",
 )
 
 BING_GENERIC_TITLES = (
@@ -45,6 +46,16 @@ BING_GENERIC_TITLES = (
     "作品検索",
     "bingビジュアル検索",
     "ビジュアル検索ガイド",
+    "nhk world",
+    "nhkワールド",
+    "easy japanese",
+    "やさしい日本語",
+    "ビジュアル検索",
+    "無料・試し読み漫画",
+    "japanese manga comic panels",
+    "face sitting art style",
+    "认真你就输啦",
+    "老司机漫画",
 )
 
 

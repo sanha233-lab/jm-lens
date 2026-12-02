@@ -299,11 +299,22 @@ async def search_vlm_visual(image_bytes: bytes, cfg: AppConfig) -> EngineResult:
 
 
 LATIN_TITLE_RE = re.compile(r"^[\x20-\x7e]{15,}$")
+_CYRILLIC_RE = re.compile(r"[\u0400-\u04ff]")
+_CJK_KANA_RE = re.compile(r"[\u3040-\u30ff\u4e00-\u9fff]")
 
 
 def _is_latin_title(text: str) -> bool:
     s = (text or "").strip()
     return bool(LATIN_TITLE_RE.match(s)) and any(ch.isalpha() for ch in s)
+
+
+def _is_cyrillic_title(text: str) -> bool:
+    s = (text or "").strip()
+    return len(s) >= 6 and len(_CYRILLIC_RE.findall(s)) >= 4 and not _CJK_KANA_RE.search(s)
+
+
+def _is_foreign_title(text: str) -> bool:
+    return _is_latin_title(text) or _is_cyrillic_title(text)
 
 
 # Splitting keeps each translation request short: sending a full 60-character
@@ -325,14 +336,19 @@ def _extract_transliteration_line(txt: str) -> str:
         or low.startswith(("sorry", "i can", "i cannot", "i'm sorry", "as an ai"))
         or val.startswith(("抱歉", "对不起", "我无法", "无法"))
         or val.isascii()
+        or not _CJK_KANA_RE.search(val)
     ):
         return ""
     return val
 
 
 async def _translate_title_segment(segment: str, cfg: AppConfig) -> str:
-    """Single-segment romaji/English -> Japanese restoration. Returns "" on any failure."""
-    prompt = "把下面的罗马音/英文书名还原成对应的日文原名（优先汉字词而非片假名音译），只输出一行日文，不要解释：" + segment
+    """Single-segment romaji/English/Cyrillic -> Japanese restoration. Returns "" on any failure."""
+    prompt = (
+        "把下面的罗马音/英文/俄文漫画书名或作者名还原成对应的日文原名"
+        "（优先日文汉字原名而非片假名音译），只输出一行日文，不要解释："
+        + segment
+    )
     try:
         txt = await asyncio.wait_for(_call_vlm_text(prompt, None, cfg), timeout=10.0)
     except Exception:
@@ -341,7 +357,7 @@ async def _translate_title_segment(segment: str, cfg: AppConfig) -> str:
     if not val and cfg.vlm_fallback_model.strip() and cfg.vlm_fallback_model != cfg.vlm_model:
         try:
             fb_cfg = cfg.model_copy(update={"vlm_model": cfg.vlm_fallback_model})
-            fb_txt = await asyncio.wait_for(_call_vlm_text(prompt, None, fb_cfg), timeout=14.0)
+            fb_txt = await asyncio.wait_for(_call_vlm_text(prompt, None, fb_cfg), timeout=20.0)
             val = _extract_transliteration_line(fb_txt)
         except Exception:
             val = ""
@@ -351,7 +367,8 @@ async def _translate_title_segment(segment: str, cfg: AppConfig) -> str:
 async def _transliterate_single_title(text: str, cfg: AppConfig) -> str:
     segments = [s.strip() for s in _LATIN_SEG_SPLIT_RE.split(text) if s.strip()]
     if len(segments) <= 1:
-        segments = [s for s in text.split() if s][:3]
+        tok_cap = 5 if _is_cyrillic_title(text) else 3
+        segments = [s for s in text.split() if s][:tok_cap]
         segments = [" ".join(segments)] if segments else []
     segs = [s for s in segments[:3] if len(s) >= 3]
     if not segs:
@@ -362,24 +379,24 @@ async def _transliterate_single_title(text: str, cfg: AppConfig) -> str:
 
 
 async def transliterate_latin_titles(texts: list[str], cfg: AppConfig) -> list[str]:
-    """Restore romaji/English titles into Japanese via the text-only VLM channel.
+    """Restore romaji/English/Cyrillic titles into Japanese via the text-only VLM channel.
 
     The image channel is refused by content moderation, but plain text translation of
-    a title passes. JM stores Chinese/Japanese titles only, so an English title can
+    a title passes. JM stores Chinese/Japanese titles only, so a foreign title can
     never match no matter how accurate it is.
 
-    Titles and segments run concurrently under a shared 22s budget so stalled endpoints
-    cannot stall the whole search.
+    Titles and segments run concurrently under a shared 30s budget so slow fallback
+    endpoints finish cleanly without stalling the whole search indefinitely.
     """
     if not cfg.vlm_api_key.strip():
         return []
 
-    qualified = [t for t in ((raw or "").strip() for raw in texts) if _is_latin_title(t)][:2]
+    qualified = [t for t in ((raw or "").strip() for raw in texts) if _is_foreign_title(t)][:2]
     if not qualified:
         return []
 
     tasks = [asyncio.create_task(_transliterate_single_title(text, cfg)) for text in qualified]
-    done, pending = await asyncio.wait(tasks, timeout=22.0)
+    done, pending = await asyncio.wait(tasks, timeout=30.0)
     for task in pending:
         task.cancel()
     if pending:

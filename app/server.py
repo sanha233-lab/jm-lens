@@ -31,6 +31,8 @@ from app.engines.orchestrator import (
     run_upstream_engines,
 )
 from app.engines.vlm import (
+    _is_cyrillic_title,
+    _is_foreign_title,
     synthesize_clues_with_vlm,
     test_vlm_connection,
     transliterate_latin_titles,
@@ -657,7 +659,7 @@ def create_app(
                             early_cfg = cfg.model_copy(
                                 update={
                                     "page_verify_top_n": min(2, len(display_w1)),
-                                    "page_verify_budget_sec": min(14, int(cfg.page_verify_budget_sec)),
+                                    "page_verify_budget_sec": min(22, int(cfg.page_verify_budget_sec)),
                                 }
                             )
 
@@ -766,18 +768,23 @@ def create_app(
                             auto_q2, all_clues = extract_clues_from_engine_results(engine_results, max_auto_queries=10)
                             auto_q2, all_clues = _inject_hint_clue(auto_q2, all_clues)
 
-                            # JM's index holds Chinese/Japanese titles only, so a romaji or
-                            # English title can never match however accurate it is. The VLM
-                            # text channel can restore the Japanese original (its image
-                            # channel is refused by content moderation). Only long Latin
-                            # titles trigger this, and the helper caps total time at 20s.
-                            _latin_titles = [
+                            # JM's index holds Chinese/Japanese titles only, so a romaji,
+                            # English, or Cyrillic title can never match however accurate
+                            # it is. The VLM text channel can restore the Japanese original
+                            # (its image channel is refused by content moderation).
+                            _foreign_titles = [
                                 c.query
                                 for c in auto_q2
-                                if c.query and c.kind in ("title", "title_tw", "title_cn", "author_title") and c.query.isascii()
+                                if c.query
+                                and _is_foreign_title(c.query)
+                                and (
+                                    c.kind in ("title", "title_tw", "title_cn", "author_title")
+                                    or (c.kind == "author" and _is_cyrillic_title(c.query))
+                                )
                             ]
-                            if _latin_titles:
-                                for _t in await transliterate_latin_titles(_latin_titles, cfg):
+                            if _foreign_titles:
+                                _has_cyrillic_source = any(_is_cyrillic_title(q) for q in _foreign_titles)
+                                for _t in await transliterate_latin_titles(_foreign_titles, cfg):
                                     if all(_t.casefold() != c.query.casefold() for c in auto_q2):
                                         auto_q2.append(
                                             ExtractedClue(
@@ -785,9 +792,57 @@ def create_app(
                                                 kind="title",
                                                 weight=1.25,
                                                 source_engine="vlm",
-                                                label="英文原名还原",
+                                                label="外文原名还原",
                                             )
                                         )
+                                    if all(_t.casefold() != c.query.casefold() for c in all_clues):
+                                        all_clues.append(
+                                            ExtractedClue(
+                                                query=_t,
+                                                kind="title",
+                                                weight=1.25,
+                                                source_engine="vlm",
+                                                label="外文原名还原",
+                                            )
+                                        )
+                                    if _has_cyrillic_source:
+                                        _toks = _t.split()
+                                        _cand_tok = (
+                                            _toks[0]
+                                            if len(_toks) >= 2
+                                            else (_t if len(_t) <= 8 else "")
+                                        )
+                                        tok0 = _cand_tok.strip(" -–—.,!?~·•[]()【】「」")
+                                        if (
+                                            2 <= len(tok0) <= 10
+                                            and re.search(r"[\u3040-\u30ff\u4e00-\u9fff]", tok0)
+                                            and not tok0.endswith(("話", "话", "巻", "卷", "編", "篇"))
+                                        ):
+                                            if all(
+                                                not (c.kind == "author" and c.query.casefold() == tok0.casefold())
+                                                for c in all_clues
+                                            ):
+                                                all_clues.append(
+                                                    ExtractedClue(
+                                                        query=tok0,
+                                                        kind="author",
+                                                        weight=0.95,
+                                                        source_engine="vlm",
+                                                        label="俄文画师还原",
+                                                    )
+                                                )
+                                            if tok0.casefold() != _t.casefold() and all(
+                                                tok0.casefold() != c.query.casefold() for c in auto_q2
+                                            ):
+                                                auto_q2.append(
+                                                    ExtractedClue(
+                                                        query=tok0,
+                                                        kind="author",
+                                                        weight=0.95,
+                                                        source_engine="vlm",
+                                                        label="俄文画师还原",
+                                                    )
+                                                )
 
                             job.ocr_lines = _extract_ocr_dialogue_lines(engine_results, all_clues)
                             job.emit(

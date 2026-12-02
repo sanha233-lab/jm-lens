@@ -65,9 +65,19 @@ SERP_FURNITURE_RE = re.compile(
     r"visualsearch|視覚探索|視覺探索|视觉探索|探し物を見つける|visual\s+studio\s+code|"
     r"build\s+what\s+comes\s+next|psytoolkit|clip\s+studio\s+assets|このキャラ知ってる人教えてください|"
     r"bingビジュアル検索|ビジュアル検索ガイド|漫画なら、?めちゃコミック|easy\s+japanese\s+learn\s+japanese|"
-    r"(?:japanese\s+)?manga\s+(?:erotic\s+scenes?|scene\s+with\s+\w+\s+dialogue|character\s+injury\s+scene))",
+    r"nhk\s*world|nhkワールド|easy\s+japanese|やさしい日本語|"
+    r"ビジュアル検索\s*[（(]画像検索[）)]|画像検索[）)]とは|"
+    r"無料[・·]?試し読み漫画|认真你就输啦|認真你就輸啦|老司机漫画|老司機漫畫|"
+    r"(?:japanese\s+)?manga\s+(?:erotic\s+scenes?|scene\s+with\s+\w+\s+dialogue|character\s+injury\s+scene|"
+    r"comic\s+panels?|face\s+sitting\s+art\s+style|character\s+with\s+))",
     re.I,
 )
+_SCANLATION_CREDIT_RE = re.compile(
+    r"^(?:翻[译譯]|嵌字|修[图圖]|校[对對]|[图圖]源|[扫掃][图圖]|润色|潤色|"
+    r"后期|後期|监制|監製|美工|整理|汉化|漢化|个人汉化|個人漢化|转译|轉譯)\s*[:：]",
+    re.I,
+)
+_CREATOR_PREFIX_RE = re.compile(r"^(?:creator|artist|author|member)(?:\(s\))?\s*[:：]\s*(.+)$", re.I)
 # Pagination / site-chrome fragments that surface as "titles" in web-engine snippets
 _NAV_FRAGMENT_RE = re.compile(
     r"^(?:page\s+\d+\s+(?:of|/)\s+\d+|page\s+\d+|\d+\s+(?:results?|pages?)|"
@@ -203,6 +213,11 @@ GENERIC_BLACKLIST_PHRASES = {
     "download",
     "comments osu",
     "無料エロ",
+    "creator",
+    "artist",
+    "author",
+    "老司机漫画",
+    "老司機漫畫",
 }
 ASCII_STOPWORD_EDGE_RE = re.compile(
     r"^(?:and|at|for|in|of|the|to|with|on|by|from|or)\b|\b(?:and|at|for|in|of|the|to|with|on|by|from|or)$",
@@ -555,6 +570,8 @@ def _is_broken_fragment(text: str) -> bool:
     if NUMERIC_PUNCT_ONLY_RE.fullmatch(text):
         return True
     if CHAPTER_NOISE_ONLY_RE.fullmatch(text.strip()):
+        return True
+    if _SCANLATION_CREDIT_RE.match(text.strip()):
         return True
     if text.count('"') % 2 != 0:
         return True
@@ -1162,6 +1179,10 @@ def extract_clues_from_hits(hits: Iterable[UpstreamHit], max_auto_queries: int =
         else:
             for raw_title in raw_candidates:
                 if hit.engine == "iqdb" and "匹配" in raw_title:
+                    continue
+                m_cr = _CREATOR_PREFIX_RE.match(raw_title.strip())
+                if m_cr:
+                    _collect_creator(parsed_authors, m_cr.group(1).strip())
                     continue
                 circle, author, clean = strip_doujin_brackets(raw_title)
                 _collect_creator(parsed_circles, circle)

@@ -166,3 +166,33 @@ def test_synthesize_clues_with_vlm_respects_timeout_and_skips_overbudget_fallbac
     assert hits == []
     assert tags == []
     assert len(called) >= 1
+
+
+def test_transliterate_cyrillic_title_echo_triggers_fallback_to_japanese(monkeypatch):
+    import app.engines.vlm as vlm_mod
+    from app.engines.vlm import _is_cyrillic_title, _is_foreign_title, transliterate_latin_titles
+
+    assert _is_cyrillic_title("Фукуяма Наото Succubatic") is True
+    assert _is_cyrillic_title("日本語") is False
+    assert _is_foreign_title("Фукуяма Наото Succubatic") is True
+    assert _is_foreign_title("Cross My Heart ~ Tsundere Fuuki Iin") is True
+
+    calls: list[tuple[str, str]] = []
+
+    async def fake_call_vlm_text(prompt: str, image_bytes: bytes | None, cfg: AppConfig) -> str:
+        calls.append((cfg.vlm_model, prompt))
+        if cfg.vlm_model == "fast-strict":
+            # Echoing Cyrillic back without Japanese/Chinese must be treated as unusable.
+            return "Фукуяма Наото Succubatic"
+        return "復八磨直兎 サキュバティック"
+
+    monkeypatch.setattr(vlm_mod, "_call_vlm_text", fake_call_vlm_text)
+
+    cfg = AppConfig(
+        vlm_api_key="test-key",
+        vlm_model="fast-strict",
+        vlm_fallback_model="slow-permissive",
+    )
+    out = asyncio.run(transliterate_latin_titles(["Фукуяма Наото Succubatic"], cfg))
+    assert out == ["復八磨直兎 サキュバティック"]
+    assert [m for m, _ in calls] == ["fast-strict", "slow-permissive"]

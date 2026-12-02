@@ -35,12 +35,23 @@ def _parse_web_result_block(res_pq: pq) -> UpstreamHit | None:
     content_raw = res_pq.find(".resultcontentcolumn").text().strip()
     content_lines = [line.strip() for line in content_raw.splitlines() if line.strip()]
 
-    title = title_lines[0] if title_lines else ""
-    title_jp = title_lines[1] if len(title_lines) > 1 else ""
     author = ""
     circle = ""
     material = ""
     characters = ""
+
+    remaining_title_lines: list[str] = []
+    for line in title_lines:
+        low = line.lower()
+        if low.startswith(("member:", "author(s):", "author:", "artist(s):", "artist:", "creator(s):", "creator:")):
+            val = line.split(":", 1)[1].strip()
+            if val and not author:
+                author = val
+        else:
+            remaining_title_lines.append(line)
+
+    title = remaining_title_lines[0] if remaining_title_lines else ""
+    title_jp = remaining_title_lines[1] if len(remaining_title_lines) > 1 else ""
 
     for line in content_lines:
         low = line.lower()

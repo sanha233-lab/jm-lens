@@ -36,6 +36,11 @@ UI_BOILERPLATE_RE = re.compile(
     r"cover\s*design|禁[漫曼]天堂|^\d{1,2}:\d{2}$|^\d+\s*[-—/]\s*\d+$|^>>+$)",
     re.I,
 )
+SCANLATION_CREDIT_RE = re.compile(
+    r"^(?:翻[译譯]|嵌字|修[图圖]|校[对對]|[图圖]源|[扫掃][图圖]|润色|潤色|"
+    r"后期|後期|监制|監製|美工|整理|汉化|漢化|个人汉化|個人漢化|转译|轉譯)\s*[:：]",
+    re.I,
+)
 
 FILLER_PHRASES = (
     "我是",
@@ -284,7 +289,7 @@ def extract_ocr_clues_from_lines(lines: list[tuple[str, float]]) -> list[Upstrea
             continue
         raw_norm = normalize_unicode(raw_text)
         line = raw_norm.strip(":：-–—.,!?~·• ")
-        if len(line) < 2 or UI_BOILERPLATE_RE.search(line):
+        if len(line) < 2 or UI_BOILERPLATE_RE.search(line) or SCANLATION_CREDIT_RE.search(line):
             continue
         cleaned_lines.append(line)
 
