@@ -864,3 +864,30 @@
 ### Notes
 - 改动文件：`app/engines/vlm.py`、`app/server.py`、`app/jm/matcher.py`、`app/engines/bing.py`、`app/jm/clue_extractor.py`、`tests/test_vlm_and_bridge.py`、`tests/test_matcher.py`、`tests/test_clue_extractor.py`。
 - 回滚点：`f27ec3f`。
+
+
+## 2026-12-02 - Task: 重新打包 JMLens.exe（b60b400）并完成全量 25 题实网基准评测（full_v2）
+
+### What was done
+- 关闭旧进程后通过 `scripts/build_exe.py` 基于提交 `b60b400` 重建便携桌面程序 `dist/JMLens/JMLens.exe`（`15.87 MB`），打包过程自动备份并完整还原 `dist/JMLens/data/`（`config.json` 与 WD14 模型完好）。
+- 在相同代码库上运行全量 25 题实网端到端评测（`tag=full_v2`，`deep` 模式，`page_verify_budget_sec=100`，`request_timeout=22`，通过环境注入 `1.txt` System Prompt、`deepseek-v4-pro` 回退及 E-Hentai 表站登录态 Cookie），并与 `full_opt`、`final_full`、`final4b` 进行 `--compare` 对比。
+
+### Testing
+- 全量 25 题结果（`full_v2_report.json`）：
+  - `exact_top1 = 16/25`，`exact_top3 = 17/25`，`work_top1 = 17/25`，`work_top3 = 17/25`，`verified_hits = 17/25`。
+  - **耗时显著下降**：`avg = 106.65s / p50 = 86.35s / max = 202.91s`（`full_opt` 为 `125.89s / 126.63s / 265.75s`；`final_full` 为 `118.22s / 113.99s / 227.56s`；`final4b` V09–V25 为 `143.56s / 175.24s / 211.77s`）。
+  - 分层成绩：
+    - `cover_full`：`work_top1 = 6/8`（`exact_top1 = 5/8`），`verified = 6/8`，avg `82.1s`
+    - `cover_thumb`：**`5/5`**（`exact = 5/5`），`verified = 5/5`，avg `90.2s`
+    - `cover_mobile`：**`4/4`**（`exact = 4/4`），`verified = 4/4`，avg `53.8s`
+    - `page_full`：`2/5`（V18 第 26 页实锤 `94.68s`、V22 第 22 页实锤 `103.34s`），`verified = 2/5`，avg `153.4s`
+    - `page_crop`：`0/3`，avg `192.1s`
+- `--compare full_opt full_v2`：
+  - 改善 **V15**（`ex=2 -> ex=1 p1, 31.23s`）、**V18**（`FAIL -> OK_EXACT p26, 94.68s`）。
+  - 回退 **V08**（Yandex 返回连写 `伊月クロしーくれっとたいむ`、Lens 返回 `しーくれっとたいむ【デジタル特装版】` 未拆出干净短书名，被 92.0 分邻居压过）、**V19**（本轮 `vlm` 调用报错且 SauceNAO 返回空、Lens 返回无关番剧页）、**V21**（`exact_r=13`，前 5 名全被 `99.9` 分 `gonza` 同源作占满，`auto_queries` 同时含 `友達の母親`/`朋友的母親` 且候选带 `画师/社团相似`）。
+- `--compare final_full full_v2`：改善 **V11**（`57.1s`）；回退 **V07**、**V08**、**V21**。
+- `--compare final4b full_v2`（V09–V25 共 17 题）：`final4b` `10/17` -> `full_v2` **`11/17`**（改善 **V09**、**V22**；回退 **V19**）。
+
+### Notes
+- 改动文件：`progress.md`（仅追加实测日志；完整报告保存在仓库外 `jm-lens-benchmark-15/full_v2_report.json`）。
+- 回滚点：`b60b400`。
