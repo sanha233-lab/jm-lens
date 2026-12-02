@@ -1,0 +1,19 @@
+{
+  "manifest_version": 3,
+  "name": "JM Lens ExHentai Cookie 助手",
+  "version": "1.0.0",
+  "description": "从当前日常 Chrome 登录态一键读取并同步 E-Hentai / ExHentai Cookie（含 HttpOnly ipb_pass_hash）到 JM Lens",
+  "permissions": [
+    "cookies"
+  ],
+  "host_permissions": [
+    "https://*.e-hentai.org/*",
+    "https://*.exhentai.org/*",
+    "http://127.0.0.1/*",
+    "http://localhost/*"
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "JM Lens ExHentai Cookie 助手"
+  }
+}

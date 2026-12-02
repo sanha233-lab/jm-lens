@@ -528,3 +528,113 @@ def test_exhentai_login_cookies_forwards_browser_override(tmp_path: Path, monkey
     assert seen_cfgs[-1].browser_executable == r"C:\Custom\Chrome\chrome.exe"
     assert seen_cfgs[-1].proxy_mode == "custom"
     assert seen_cfgs[-1].resolve_proxy() == "http://127.0.0.1:7897"
+
+
+def test_extract_ehentai_cookies_from_curl_tsv_and_json():
+    from app.engines.common import extract_ehentai_cookies, sanitize_cookies
+
+    curl_bash = (
+        "curl 'https://exhentai.org/' "
+        "-H 'accept: text/html' "
+        "-b 'ipb_member_id=12345; ipb_pass_hash=deadbeef; igneous=cafe9876'"
+    )
+    assert extract_ehentai_cookies(curl_bash) == (
+        "ipb_member_id=12345; ipb_pass_hash=deadbeef; igneous=cafe9876",
+        True,
+    )
+    assert sanitize_cookies(curl_bash) == "ipb_member_id=12345; ipb_pass_hash=deadbeef; igneous=cafe9876"
+
+    curl_cmd = (
+        'curl ^"https://exhentai.org/^" ^\n'
+        '  -H ^"cookie: ipb_member_id=555; ipb_pass_hash=666; igneous=777^"'
+    )
+    assert extract_ehentai_cookies(curl_cmd) == (
+        "ipb_member_id=555; ipb_pass_hash=666; igneous=777",
+        True,
+    )
+
+    tsv_rows = (
+        "ipb_member_id\t222\t.exhentai.org\t/\tSession\n"
+        "ipb_pass_hash\tabcdef\t.exhentai.org\t/\tSession\n"
+        "igneous\tmystery\t.e-hentai.org\t/\tSession\n"
+        "igneous\tvalid_ig\t.exhentai.org\t/\tSession"
+    )
+    assert extract_ehentai_cookies(tsv_rows) == (
+        "ipb_member_id=222; ipb_pass_hash=abcdef; igneous=valid_ig",
+        True,
+    )
+
+    json_mystery = json.dumps(
+        [
+            {"name": "ipb_member_id", "value": "99", "domain": ".e-hentai.org"},
+            {"name": "ipb_pass_hash", "value": "hash99", "domain": ".e-hentai.org"},
+            {"name": "igneous", "value": "mystery", "domain": ".exhentai.org"},
+        ]
+    )
+    assert extract_ehentai_cookies(json_mystery) == (
+        "ipb_member_id=99; ipb_pass_hash=hash99; igneous=mystery",
+        False,
+    )
+
+
+def test_app_config_auto_normalizes_pasted_curl_cookies():
+    curl_hdr = (
+        "curl 'https://exhentai.org/' "
+        "-H 'cookie: ipb_member_id=777; ipb_pass_hash=888; igneous=999'"
+    )
+    cfg = AppConfig(ehentai_cookies=curl_hdr)
+    assert cfg.ehentai_cookies == "ipb_member_id=777; ipb_pass_hash=888; igneous=999"
+
+
+def test_import_ehentai_cookies_endpoint_and_extension_cors(tmp_path: Path):
+    client, _ = _make_test_client(tmp_path)
+
+    ext_origin = "chrome-extension://abcdefghijklmnop"
+    pre = client.options(
+        "/api/ehentai/import-cookies",
+        headers={"Origin": ext_origin, "Access-Control-Request-Method": "POST"},
+    )
+    assert pre.status_code == 204
+    assert pre.headers.get("access-control-allow-origin") == ext_origin
+
+    bad_r = client.post(
+        "/api/ehentai/import-cookies",
+        json={"cookies": "foo=bar"},
+        headers={"Origin": ext_origin},
+    )
+    assert bad_r.status_code == 200
+    assert bad_r.json()["ok"] is False
+    assert bad_r.headers.get("access-control-allow-origin") == ext_origin
+
+    curl_payload = "curl 'https://exhentai.org/' -H 'cookie: ipb_member_id=444; ipb_pass_hash=555; igneous=666'"
+    ok_r = client.post(
+        "/api/ehentai/import-cookies",
+        json={"cookies": curl_payload},
+        headers={"Origin": ext_origin},
+    )
+    assert ok_r.status_code == 200
+    body = ok_r.json()
+    assert body["ok"] is True
+    assert body["has_exhentai"] is True
+    assert set(body["cookie_names"]) == {"ipb_member_id", "ipb_pass_hash", "igneous"}
+    assert ok_r.headers.get("access-control-allow-origin") == ext_origin
+
+    saved = client.get("/api/config").json()
+    assert saved["ehentai_cookies"] == "ipb_member_id=444; ipb_pass_hash=555; igneous=666"
+    assert saved["use_exhentai"] is True
+
+    third_party = client.post(
+        "/api/ehentai/import-cookies",
+        json={"cookies": "ipb_member_id=1; ipb_pass_hash=2"},
+        headers={"Origin": "https://evil.example"},
+    )
+    assert third_party.headers.get("access-control-allow-origin") is None
+
+
+def test_chrome_extension_manifest_is_valid_mv3():
+    ext_dir = Path(__file__).resolve().parent.parent / "chrome-extension"
+    manifest = json.loads((ext_dir / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["manifest_version"] == 3
+    assert "cookies" in manifest["permissions"]
+    assert (ext_dir / "popup.html").is_file()
+    assert (ext_dir / "popup.js").is_file()

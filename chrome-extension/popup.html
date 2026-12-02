@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>JM Lens ExHentai Cookie 助手</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif;
+    }
+    body {
+      width: 340px;
+      margin: 0;
+      padding: 14px;
+      background: #141720;
+      color: #e8ecf4;
+      font-size: 12.5px;
+      line-height: 1.5;
+    }
+    h1 {
+      margin: 0 0 8px;
+      font-size: 14px;
+      font-weight: 600;
+      color: #fff;
+    }
+    .status-box {
+      padding: 10px;
+      border-radius: 8px;
+      background: #1c2130;
+      border: 1px solid #2b3348;
+      margin-bottom: 10px;
+    }
+    .status-title {
+      font-weight: 600;
+      margin-bottom: 4px;
+    }
+    .ok { color: #52d18a; }
+    .warn { color: #f6b94c; }
+    .err { color: #ff6b78; }
+    .links {
+      display: flex;
+      gap: 10px;
+      margin-bottom: 10px;
+      font-size: 12px;
+    }
+    .links a {
+      color: #82b1ff;
+      text-decoration: none;
+    }
+    .links a:hover {
+      text-decoration: underline;
+    }
+    .btn {
+      width: 100%;
+      padding: 8px 10px;
+      border-radius: 7px;
+      border: 1px solid #35405b;
+      background: #22293a;
+      color: #f0f4fa;
+      cursor: pointer;
+      font-size: 12.5px;
+      font-weight: 500;
+    }
+    .btn:hover:not(:disabled) {
+      background: #2b344a;
+    }
+    .btn-primary {
+      background: #ff5b57;
+      border-color: #ff5b57;
+      color: #fff;
+      margin-bottom: 8px;
+    }
+    .btn-primary:hover:not(:disabled) {
+      background: #f04844;
+    }
+    .btn:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+    .sync-card {
+      margin-top: 8px;
+      padding-top: 8px;
+      border-top: 1px solid #262d3f;
+    }
+    label {
+      display: block;
+      margin-bottom: 4px;
+      font-size: 11.5px;
+      color: #9ba7bf;
+    }
+    input {
+      width: 100%;
+      box-sizing: border-box;
+      padding: 6px 8px;
+      margin-bottom: 6px;
+      border-radius: 6px;
+      border: 1px solid #2e374d;
+      background: #0f121a;
+      color: #e8ecf4;
+      font-size: 12px;
+    }
+    .hint {
+      margin-top: 8px;
+      font-size: 11.5px;
+      color: #9ba7bf;
+      min-height: 18px;
+      word-break: break-word;
+    }
+  </style>
+</head>
+<body>
+  <h1>JM Lens ExHentai Cookie 助手</h1>
+
+  <div class="status-box">
+    <div id="statusTitle" class="status-title">正在读取当前 Chrome Cookie...</div>
+    <div id="statusDetail" style="font-size:11.5px;color:#aeb8cc;"></div>
+  </div>
+
+  <div class="links">
+    <a href="https://forums.e-hentai.org/index.php?act=Login&amp;CODE=00" target="_blank" rel="noreferrer">打开 E-Hentai 登录页</a>
+    <a href="https://exhentai.org/" target="_blank" rel="noreferrer">打开 ExHentai 里站</a>
+  </div>
+
+  <button id="copyBtn" type="button" class="btn btn-primary" disabled>一键复制完整 Cookie</button>
+
+  <div class="sync-card">
+    <label for="syncUrl">JM Lens 插件同步地址（从 JM Lens 设置点「复制插件同步地址」）</label>
+    <input id="syncUrl" type="text" placeholder="http://127.0.0.1:端口号/api/ehentai/import-cookies" />
+    <button id="syncBtn" type="button" class="btn" disabled>直接同步到 JM Lens</button>
+  </div>
+
+  <div id="hint" class="hint"></div>
+  <script src="popup.js"></script>
+</body>
+</html>

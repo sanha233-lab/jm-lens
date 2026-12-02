@@ -12,6 +12,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
+from app.engines.common import extract_ehentai_cookies
 from app.paths import get_data_dir
 
 DEFAULT_ENGINES: dict[str, bool] = {
@@ -130,6 +131,15 @@ class AppConfig(BaseModel):
         if not raw.startswith(("http://", "https://")):
             raw = f"https://{raw}"
         return raw
+
+    @field_validator("ehentai_cookies", mode="before")
+    @classmethod
+    def _clean_ehentai_cookies(cls, value: Any) -> str:
+        raw = str(value or "").strip()
+        if not raw:
+            return ""
+        extracted, _ = extract_ehentai_cookies(raw)
+        return extracted or raw
 
     @field_validator("browser_executable", mode="before")
     @classmethod

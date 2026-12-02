@@ -450,11 +450,13 @@
         <input id="cfgSaucenaoKey" type="password" class="text-input" placeholder="可选：粘贴你的 SauceNAO API Key" />
 
         <label class="field-label" style="margin-top:10px;">E-Hentai / ExHentai Cookie（选填）</label>
-        <textarea id="cfgEhentaiCookies" class="textarea-input" rows="3" placeholder="ipb_member_id=...; ipb_pass_hash=...; igneous=..."></textarea>
-        <div style="display:flex;gap:8px;align-items:center;margin-top:6px;">
+        <textarea id="cfgEhentaiCookies" class="textarea-input" rows="3" placeholder="可直接粘贴 ipb_member_id=...、Copy as cURL、Cookie 请求头或浏览器插件复制结果"></textarea>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:6px;">
           <button type="button" id="ehLoginCookieBtn" class="btn btn-secondary btn-xs" style="white-space:nowrap;flex-shrink:0;">打开浏览器登录并自动获取 Cookie</button>
+          <button type="button" id="copyEhSyncUrlBtn" class="btn btn-secondary btn-xs" style="white-space:nowrap;flex-shrink:0;">复制插件同步地址</button>
           <span id="ehLoginCookieHint" class="field-hint" style="margin-top:0;"></span>
         </div>
+        <div class="field-hint">提示：用日常 Chrome 登录 ExHentai 后，可用仓库 chrome-extension 插件一键同步/复制，或在 F12 网络面板「Copy as cURL」整段粘贴到上方输入框自动提取</div>
 
         <label class="toggle-row" style="margin-top:8px;">
           <span>使用 ExHentai (里站) 识图（需填写有效 Cookie）</span>

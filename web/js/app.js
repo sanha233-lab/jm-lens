@@ -1285,12 +1285,112 @@ async function triggerExhentaiLoginCookies() {
   }
 }
 
+function extractEhentaiCookiesClient(raw) {
+  const text = String(raw || "").trim();
+  if (!text) return null;
+  const allowed = new Set(["ipb_member_id", "ipb_pass_hash", "igneous"]);
+  const chosen = {};
+  const record = (name, val, domain = "") => {
+    if (!allowed.has(name)) return;
+    const cleanVal = String(val || "").trim().replace(/^['"]+|['"]+$/g, "");
+    if (!cleanVal || /\s|;/.test(cleanVal)) return;
+    const isEx = String(domain || "").toLowerCase().includes("exhentai.org");
+    const low = cleanVal.toLowerCase();
+    const prio = (isEx && low !== "mystery") ? 2 : (low !== "mystery" ? 1 : 0);
+    if (!chosen[name] || prio > chosen[name].prio) {
+      chosen[name] = { prio, val: cleanVal };
+    }
+  };
+
+  let parsedJson = false;
+  if (text.startsWith("[") || text.startsWith("{")) {
+    try {
+      let data = JSON.parse(text);
+      if (data && !Array.isArray(data) && Array.isArray(data.cookies)) data = data.cookies;
+      if (Array.isArray(data)) {
+        data.forEach((item) => {
+          if (item && typeof item === "object") record(item.name, item.value, item.domain || "");
+        });
+        parsedJson = Object.keys(chosen).length > 0;
+      }
+    } catch (_) {}
+  }
+
+  if (!parsedJson && text.includes("\t")) {
+    text.split(/\r?\n/).forEach((line) => {
+      if (!line.includes("\t")) return;
+      const cols = line.split("\t").map((s) => s.trim());
+      if (cols.length >= 2 && allowed.has(cols[0])) {
+        record(cols[0], cols[1], cols[2] || "");
+      }
+    });
+  }
+
+  if (!chosen.ipb_member_id || !chosen.ipb_pass_hash) {
+    let cleaned = text.replace(/[\^\\]\r?\n/g, " ");
+    if (/^\s*curl\b/i.test(cleaned) && (cleaned.includes('^"') || cleaned.includes("^&") || cleaned.includes("^^"))) {
+      cleaned = cleaned.replace(/\^(["&%^;=<>|])/g, "$1");
+    }
+    const kvRe = /(?:^|[^A-Za-z0-9_])(ipb_member_id|ipb_pass_hash|igneous)\s*=\s*([^;\s'"\\^,\r\n]+)/g;
+    let m;
+    while ((m = kvRe.exec(cleaned)) !== null) {
+      record(m[1], m[2], "");
+    }
+  }
+
+  if (!chosen.ipb_member_id || !chosen.ipb_pass_hash) return null;
+  const parts = [
+    `ipb_member_id=${chosen.ipb_member_id.val}`,
+    `ipb_pass_hash=${chosen.ipb_pass_hash.val}`,
+  ];
+  const ig = chosen.igneous ? chosen.igneous.val : "";
+  if (ig) parts.push(`igneous=${ig}`);
+  return {
+    header: parts.join("; "),
+    hasExhentai: Boolean(ig && ig.toLowerCase() !== "mystery"),
+  };
+}
+
+function normalizeEhentaiCookiesInput() {
+  const el = $("cfgEhentaiCookies");
+  if (!el) return;
+  const raw = el.value.trim();
+  if (!raw) return;
+  const parsed = extractEhentaiCookiesClient(raw);
+  if (parsed && parsed.header !== raw) {
+    el.value = parsed.header;
+    if (parsed.hasExhentai && $("cfgUseExhentai")) {
+      $("cfgUseExhentai").checked = true;
+    }
+    showToast(
+      parsed.hasExhentai
+        ? "已自动提取 ExHentai (里站) Cookie 并勾选里站"
+        : "已自动提取 E-Hentai 基础 Cookie",
+      "ok"
+    );
+  }
+}
+
+async function copyExhentaiSyncUrl() {
+  const url = `${window.location.origin}/api/ehentai/import-cookies`;
+  await copyTextSafe(url);
+  showToast("已复制插件同步地址，可粘贴到 Chrome 扩展一键导入", "ok");
+}
+
 function openSettings() {
   toggleEnginePopover(false);
   if (state.config) populateSettingsForm(state.config);
   $("settingsBackdrop").classList.add("is-open");
   $("settingsDrawer").classList.add("is-open");
   refreshWd14ModelStatus();
+  ApiClient.getConfig()
+    .then((cfg) => {
+      state.config = cfg;
+      if ($("settingsDrawer").classList.contains("is-open")) {
+        populateSettingsForm(cfg);
+      }
+    })
+    .catch(() => {});
 }
 
 function closeSettings() {
@@ -1811,6 +1911,11 @@ async function initApp() {
   $("testConnBtn").addEventListener("click", runConnectivityTest);
   if ($("wd14DownloadBtn")) $("wd14DownloadBtn").addEventListener("click", triggerWd14Download);
   if ($("ehLoginCookieBtn")) $("ehLoginCookieBtn").addEventListener("click", triggerExhentaiLoginCookies);
+  if ($("copyEhSyncUrlBtn")) $("copyEhSyncUrlBtn").addEventListener("click", copyExhentaiSyncUrl);
+  if ($("cfgEhentaiCookies")) {
+    $("cfgEhentaiCookies").addEventListener("paste", () => setTimeout(normalizeEhentaiCookiesInput, 0));
+    $("cfgEhentaiCookies").addEventListener("blur", normalizeEhentaiCookiesInput);
+  }
 
   // Lightbox & Compare Modal
   $("specimenThumbBox").addEventListener("click", () => {

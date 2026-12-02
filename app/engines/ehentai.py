@@ -19,6 +19,7 @@ from app.engines.browser_helper import (
 )
 from app.engines.common import (
     classify_engine_error,
+    format_ehentai_cookie_header,
     parse_bracket_author_circle,
     sanitize_cookies,
 )
@@ -178,35 +179,6 @@ async def search_ehentai(image_bytes: bytes, cfg: AppConfig) -> EngineResult:
         hits=hits,
         search_url=final_url,
     )
-
-
-def format_ehentai_cookie_header(cookies: list[dict[str, Any]]) -> tuple[str, bool]:
-    """Extract (cookie_header, has_exhentai) from browser cookie dicts."""
-    chosen: dict[str, tuple[int, str]] = {}
-    for c in cookies:
-        name = str(c.get("name") or "").strip()
-        if name not in ("ipb_member_id", "ipb_pass_hash", "igneous"):
-            continue
-        val = str(c.get("value") or "").strip()
-        if not val:
-            continue
-        domain = str(c.get("domain") or "").lower()
-        is_ex = "exhentai.org" in domain
-        prio = 2 if (is_ex and val.lower() != "mystery") else (1 if is_ex else 0)
-        if name not in chosen or prio > chosen[name][0]:
-            chosen[name] = (prio, val)
-
-    member_id = chosen.get("ipb_member_id", (0, ""))[1]
-    pass_hash = chosen.get("ipb_pass_hash", (0, ""))[1]
-    if not member_id or not pass_hash:
-        return "", False
-
-    igneous = chosen.get("igneous", (0, ""))[1]
-    parts = [f"ipb_member_id={member_id}", f"ipb_pass_hash={pass_hash}"]
-    if igneous:
-        parts.append(f"igneous={igneous}")
-    has_ex = bool(igneous and igneous.lower() != "mystery")
-    return "; ".join(parts), has_ex
 
 
 async def capture_exhentai_cookies_via_browser(

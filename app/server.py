@@ -13,13 +13,14 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from app.config import AppConfig, ConfigManager, detect_system_proxy
 from app.engines.browser_helper import find_system_browser
+from app.engines.common import extract_ehentai_cookies
 from app.engines.dialogue_web import search_dialogue_web, select_rare_dialogue_queries
 from app.engines.ehentai import capture_exhentai_cookies_via_browser
 from app.engines.models import EngineResult, ExtractedClue, JmCandidate, SearchPayload, UpstreamHit
@@ -185,6 +186,10 @@ class ExhentaiLoginRequest(BaseModel):
     browser_executable: str | None = None
     proxy_mode: str | None = None
     custom_proxy: str | None = None
+
+
+class ExhentaiImportRequest(BaseModel):
+    cookies: str = Field(default="", max_length=32000)
 
 
 class ConfigUpdateRequest(BaseModel):
@@ -401,6 +406,52 @@ def create_app(
             "cookie_names": [],
             "message": res.get("message", "获取失败"),
         }
+
+    def _extension_cors_headers(request: Request) -> dict[str, str]:
+        origin = (request.headers.get("origin") or "").strip()
+        if origin.startswith("chrome-extension://"):
+            return {
+                "Access-Control-Allow-Origin": origin,
+                "Access-Control-Allow-Methods": "POST, OPTIONS",
+                "Access-Control-Allow-Headers": "Content-Type",
+                "Vary": "Origin",
+            }
+        return {}
+
+    @app.options("/api/ehentai/import-cookies")
+    async def import_exhentai_cookies_preflight(request: Request) -> Response:
+        return Response(status_code=204, headers=_extension_cors_headers(request))
+
+    @app.post("/api/ehentai/import-cookies")
+    async def import_exhentai_cookies(body: ExhentaiImportRequest, request: Request) -> JSONResponse:
+        cors_headers = _extension_cors_headers(request)
+        cleaned, has_ex = extract_ehentai_cookies(body.cookies)
+        if not cleaned:
+            return JSONResponse(
+                {
+                    "ok": False,
+                    "has_exhentai": False,
+                    "cookie_names": [],
+                    "message": "未识别到有效的 ipb_member_id 和 ipb_pass_hash",
+                },
+                headers=cors_headers,
+            )
+        cfg_mgr.update({"ehentai_cookies": cleaned, "use_exhentai": has_ex})
+        names = [k for k in ("ipb_member_id", "ipb_pass_hash", "igneous") if f"{k}=" in cleaned]
+        msg = (
+            "已导入 ExHentai (里站) Cookie 并自动启用里站识图"
+            if has_ex
+            else "已导入 E-Hentai 基础 Cookie（未包含有效 igneous，暂未启用里站）"
+        )
+        return JSONResponse(
+            {
+                "ok": True,
+                "has_exhentai": has_ex,
+                "cookie_names": names,
+                "message": msg,
+            },
+            headers=cors_headers,
+        )
 
     async def _load_input_image(
         file: UploadFile | None,

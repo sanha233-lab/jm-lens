@@ -805,3 +805,23 @@
 ### Notes
 - 改动文件：`app/engines/browser_helper.py`、`app/config.py`、`app/engines/ehentai.py`、`app/server.py`、`web/index.html`、`web/js/api.js`、`web/js/app.js`、`tests/test_api_storage.py`。
 - 回滚点：`b639d25`。
+
+
+## 2026-12-02 - Task: 实现本地 Chrome 扩展一键读取 Cookie 与 cURL/请求头智能提取导入
+
+### What was done
+- **方案 A — 本地零依赖 Chrome MV3 插件（`chrome-extension/`）**：
+  1. 新建 `chrome-extension/manifest.json`、`popup.html`、`popup.js`、`README.md`，通过 Chrome 官方 `chrome.cookies` API 读取用户日常 Chrome 中 `e-hentai.org` / `exhentai.org` 已登录 Cookie（含 `HttpOnly` 的 `ipb_pass_hash`），完全绕开 Playwright 隔离环境触发的人机验证套娃。
+  2. 支持「一键复制完整 Cookie」与「直接同步到 JM Lens」（弹窗自动记忆同步地址，界面不展示明文）。
+- **方案 B — 后端 & 前端智能 Cookie 提取与扩展同步接口**：
+  1. `app/engines/common.py`、`app/engines/ehentai.py`、`app/config.py`：统一 `format_ehentai_cookie_header`（消除重复实现），新增 `extract_ehentai_cookies` 支持从 `Copy as cURL (bash/cmd)`、`Cookie:` 请求头、DevTools Cookies TSV 表格粘贴、Cookie-Editor JSON 中自动提取 `ipb_member_id` / `ipb_pass_hash` / `igneous`；`sanitize_cookies` 与 `AppConfig.ehentai_cookies` 校验器自动归一化存入。
+  2. `app/server.py`：新增 `OPTIONS` / `POST /api/ehentai/import-cookies`（仅对 `chrome-extension://` 来源下发 CORS 头），自动清洗校验并落盘 `ehentai_cookies` 与 `use_exhentai`。
+  3. `web/index.html`、`web/js/app.js`：为 E站 Cookie 文本框绑定粘贴/失焦自动提取及自动勾选里站开关，增加「复制插件同步地址」按钮，并在重新打开设置抽屉时后台同步最新已导入配置。
+
+### Testing
+- `.venv\Scripts\python.exe -m pytest -q` → `158 passed, 8 skipped, 1 warning in 16.15s`（新增 4 项单测：`test_extract_ehentai_cookies_from_curl_tsv_and_json`、`test_app_config_auto_normalizes_pasted_curl_cookies`、`test_import_ehentai_cookies_endpoint_and_extension_cors`、`test_chrome_extension_manifest_is_valid_mv3`）。
+- 实机 Chrome 加载 `chrome-extension/` 一键同步及新版 EXE 内粘贴 `Copy as cURL`：待关掉运行中的 `JMLens.exe`（`PID 35992`）重新打包并实机点击验证（当前未验证端到端）。
+
+### Notes
+- 改动与新增文件：`app/engines/common.py`、`app/engines/ehentai.py`、`app/config.py`、`app/server.py`、`web/index.html`、`web/js/app.js`、`tests/test_api_storage.py`、`chrome-extension/manifest.json`、`chrome-extension/popup.html`、`chrome-extension/popup.js`、`chrome-extension/README.md`。
+- 回滚点：`70d16a0`。
